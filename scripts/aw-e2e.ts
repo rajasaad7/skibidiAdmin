@@ -225,11 +225,14 @@ const main = async () => {
     const onlyOne = await findTransferByRequestId(reqB);
     check('S6b exactly that one transfer exists for the id', onlyOne.kind === 'ok' && onlyOne.data?.id === row.gatewayTransferId);
 
-    // ---- S9: PayPal payout is untouched by the automation ----
+    // ---- S9: a PayPal payout never goes to Airwallex (PayPal automation off here; it has its own suite) ----
+    const paypalWas = process.env.PAYPAL_PAYOUTS_ENABLED;
+    process.env.PAYPAL_PAYOUTS_ENABLED = 'false';
     const p9 = await makePayout(null, { paymentMethod: 'paypal' });
     r = await startAutomaticPayout(p9, ADMIN, false);
     row = await load(p9);
-    check('S9 PayPal: plain processing, no gateway fields', r.mode === 'manual' && row.status === 'processing' && !row.gatewayProvider && !row.gatewayReview, [r, row.gatewayProvider]);
+    check('S9 PayPal payout: plain processing, no gateway fields', r.mode === 'manual' && row.status === 'processing' && !row.gatewayProvider && !row.gatewayReview, [r, row.gatewayProvider]);
+    process.env.PAYPAL_PAYOUTS_ENABLED = paypalWas;
 
     // ---- S10: kill switch off -> bank payout behaves as before ----
     process.env.AIRWALLEX_PAYOUTS_ENABLED = 'false';

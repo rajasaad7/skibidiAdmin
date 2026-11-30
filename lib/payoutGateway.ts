@@ -21,6 +21,7 @@
 import { supabase } from '@/lib/supabase';
 import {
   airwallexConfigured,
+  airwallexIsSandbox,
   createTransfer,
   findTransferByRequestId,
   getAvailableBalance,
@@ -31,8 +32,11 @@ import {
   type AirwallexResult,
   type AirwallexTransfer,
 } from '@/lib/airwallex';
+import { paypalAutomationEnabled, startPaypalPayout, syncPaypalPayout } from '@/lib/paypalGateway';
+import { paypalIsSandbox } from '@/lib/paypalPayouts';
 
 export const GATEWAY = 'airwallex';
+export const PAYPAL_GATEWAY = 'paypal';
 
 // Our own markers for attempts that have no Airwallex transfer (yet).
 export const STATUS_NOT_SENT = 'NOT_SENT'; // nothing exists at Airwallex for this attempt
@@ -41,6 +45,19 @@ export const STATUS_UNKNOWN = 'UNKNOWN'; // create call gave no usable answer
 
 const DEAD_STATUSES = new Set(['FAILED', 'CANCELLED']);
 const PAID_STATUS = 'PAID';
+
+// PayPal payout states in which the money is not (or no longer) with the
+// recipient and never will be: the payout is unpaid and safe to retry or pay by hand.
+export const PAYPAL_DEAD_STATUSES = new Set(['FAILED', 'RETURNED', 'REFUNDED', 'REVERSED', 'BLOCKED', 'BATCH_DENIED', 'BATCH_CANCELED']);
+export const PAYPAL_PAID_STATUS = 'SUCCESS';
+
+/** Statuses of this payout's provider that mean "nothing is, or will be, paid by this attempt". */
+export function gatewayIsDead(payout: any): boolean {
+  const s = payout?.gatewayStatus;
+  if (!s) return false;
+  if (s === STATUS_NOT_SENT) return true;
+  return payout.gatewayProvider === PAYPAL_GATEWAY ? PAYPAL_DEAD_STATUSES.has(s) : DEAD_STATUSES.has(s);
+}
 const APPROVAL_STATUSES = new Set(['IN_APPROVAL', 'APPROVAL_RECALLED', 'APPROVAL_REJECTED', 'APPROVAL_BLOCKED']);
 
 // How long an unanswered create call is given before "Airwallex has no such
@@ -56,6 +73,8 @@ export interface GatewayReview {
   manualAllowed: boolean;
   /** "Retry automatic payout" is offered. */
   canRetry: boolean;
+  /** PayPal only: the payout is unclaimed and can be cancelled (money returns to our PayPal). */
+  canCancel?: boolean;
   at: string;
 }
 
@@ -63,27 +82,27 @@ export function payoutsAutomationEnabled(): boolean {
   return process.env.AIRWALLEX_PAYOUTS_ENABLED === 'true' && airwallexConfigured();
 }
 
-const numEnv = (name: string, fallback: number) => {
+export const numEnv = (name: string, fallback: number) => {
   const v = Number(process.env[name]);
   return Number.isFinite(v) && v > 0 ? v : fallback;
 };
 const maxPayoutUsd = () => numEnv('AIRWALLEX_MAX_PAYOUT_USD', 1500);
 const dailyLimitUsd = () => numEnv('AIRWALLEX_DAILY_LIMIT_USD', 5000);
 
-const nowIso = () => new Date().toISOString();
-const round2 = (n: number) => Math.round(n * 100) / 100;
-const usd = (n: number) => `$${round2(n).toFixed(2)}`;
+export const nowIso = () => new Date().toISOString();
+export const round2 = (n: number) => Math.round(n * 100) / 100;
+export const usd = (n: number) => `$${round2(n).toFixed(2)}`;
 
 /**
  * True while a transfer for this payout could still reach the publisher, so
  * paying by hand or refunding the payout would risk paying twice.
  */
 export function transferMayStillPay(payout: any): boolean {
-  if (!payout || payout.gatewayProvider !== GATEWAY) return false;
+  if (!payout || (payout.gatewayProvider !== GATEWAY && payout.gatewayProvider !== PAYPAL_GATEWAY)) return false;
   const s = payout.gatewayStatus;
   if (!s || s === STATUS_NOT_SENT) return false;
   if (s === STATUS_SENDING || s === STATUS_UNKNOWN) return true;
-  if (DEAD_STATUSES.has(s)) return false;
+  if (gatewayIsDead(payout)) return false;
   // PAID on a payout that is not completed yet still means money left the wallet.
   return true;
 }
@@ -94,12 +113,13 @@ async function logEvent(
   eventName: string,
   gatewayStatus: string | null,
   detail: Record<string, any> = {},
-  eventId: string | null = null
+  eventId: string | null = null,
+  provider: string = GATEWAY
 ) {
   try {
     await supabase.from('payout_gateway_events').insert({
       payoutId,
-      provider: GATEWAY,
+      provider,
       source,
       eventId,
       eventName,
@@ -157,6 +177,51 @@ function ibanChecksumOk(iban: string): boolean {
   return remainder === 1;
 }
 
+/**
+ * Checks that apply to every automatic payout, whatever the provider:
+ * the publisher's standing and the automatic limits. Pure (no I/O).
+ */
+export function publisherAndLimitIssues(input: {
+  payoutId: string;
+  user: any;
+  disputedOrders: any[];
+  kycTasks: any[];
+  recentAutomatic: any[];
+  amount: number;
+  maxPayoutUsd: number;
+  dailyLimitUsd: number;
+}): string[] {
+  const issues: string[] = [];
+  const today = new Date().toISOString().slice(0, 10);
+  const { user, amount } = input;
+
+  if (!user) issues.push('Publisher account not found.');
+  if (user?.isSuspended) issues.push('Publisher account is suspended.');
+  const disputed = (input.disputedOrders || []).map((o: any) => o.orderNumber);
+  if (disputed.length > 0) issues.push(`Publisher has ${disputed.length} disputed order(s): ${disputed.join(', ')}. Resolve them first.`);
+  for (const task of input.kycTasks || []) {
+    if (task.status !== 'completed') {
+      issues.push(`KYC "${task.title || task.taskType || 'task'}" is ${String(task.status || 'pending').replace(/_/g, ' ')}.`);
+    } else if (task.submittedDocExpiry && task.submittedDocExpiry < today) {
+      issues.push(`KYC identity document expired on ${task.submittedDocExpiry}.`);
+    }
+  }
+
+  if (!(amount > 0)) issues.push('Payout amount is not positive.');
+  if (amount > input.maxPayoutUsd) {
+    issues.push(`Amount ${usd(amount)} is above the automatic limit of ${usd(input.maxPayoutUsd)} per payout.`);
+  }
+  const sentLast24h = (input.recentAutomatic || [])
+    .filter((p: any) => p._id !== input.payoutId && !gatewayIsDead(p))
+    .reduce((sum: number, p: any) => sum + (Number(p.amountReceived) || Number(p.amount) || 0), 0);
+  if (sentLast24h + amount > input.dailyLimitUsd) {
+    issues.push(
+      `Automatic payouts in the last 24 hours (${usd(sentLast24h)}) plus this one would pass the daily limit of ${usd(input.dailyLimitUsd)}.`
+    );
+  }
+  return issues;
+}
+
 interface Preflight {
   /** Automation does not apply at all: behave exactly like the manual flow, no review box. */
   manualOnly: boolean;
@@ -190,7 +255,6 @@ async function runPreflight(payout: any): Promise<Preflight> {
     return result;
   }
 
-  const today = new Date().toISOString().slice(0, 10);
   const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
   const [methodRes, userRes, disputeRes, kycRes, recentRes, balanceRes] = await Promise.all([
@@ -202,7 +266,7 @@ async function runPreflight(payout: any): Promise<Preflight> {
     supabase.from('publisher_kyc_tasks').select('title, status, "taskType", "submittedDocExpiry"').eq('userId', payout.userId),
     supabase
       .from('publisher_payouts')
-      .select('_id, amount, "amountReceived", "gatewayStatus", "gatewayUpdatedAt"')
+      .select('_id, amount, "amountReceived", "gatewayProvider", "gatewayStatus", "gatewayUpdatedAt"')
       .eq('gatewayProvider', GATEWAY)
       .not('gatewayTransferId', 'is', null)
       .gte('gatewayUpdatedAt', since),
@@ -218,32 +282,19 @@ async function runPreflight(payout: any): Promise<Preflight> {
     return result;
   }
 
-  // ---- The publisher ----
-  if (!user) issues.push('Publisher account not found.');
-  if (user?.isSuspended) issues.push('Publisher account is suspended.');
-  const disputed = (disputeRes.data || []).map((o: any) => o.orderNumber);
-  if (disputed.length > 0) issues.push(`Publisher has ${disputed.length} disputed order(s): ${disputed.join(', ')}. Resolve them first.`);
-  for (const task of kycRes.data || []) {
-    if (task.status !== 'completed') {
-      issues.push(`KYC "${task.title || task.taskType || 'task'}" is ${String(task.status || 'pending').replace(/_/g, ' ')}.`);
-    } else if (task.submittedDocExpiry && task.submittedDocExpiry < today) {
-      issues.push(`KYC identity document expired on ${task.submittedDocExpiry}.`);
-    }
-  }
-
-  // ---- The amount ----
-  if (!(amount > 0)) issues.push('Payout amount is not positive.');
-  if (amount > maxPayoutUsd()) {
-    issues.push(`Amount ${usd(amount)} is above the automatic limit of ${usd(maxPayoutUsd())} per payout.`);
-  }
-  const sentLast24h = (recentRes.data || [])
-    .filter((p: any) => p._id !== payout._id && !DEAD_STATUSES.has(p.gatewayStatus))
-    .reduce((sum: number, p: any) => sum + (Number(p.amountReceived) || Number(p.amount) || 0), 0);
-  if (sentLast24h + amount > dailyLimitUsd()) {
-    issues.push(
-      `Automatic payouts in the last 24 hours (${usd(sentLast24h)}) plus this one would pass the daily limit of ${usd(dailyLimitUsd())}.`
-    );
-  }
+  // ---- The publisher and the automatic limits ----
+  issues.push(
+    ...publisherAndLimitIssues({
+      payoutId: payout._id,
+      user,
+      disputedOrders: disputeRes.data || [],
+      kycTasks: kycRes.data || [],
+      recentAutomatic: recentRes.data || [],
+      amount,
+      maxPayoutUsd: maxPayoutUsd(),
+      dailyLimitUsd: dailyLimitUsd(),
+    })
+  );
 
   // ---- The bank account ----
   if (!method) {
@@ -591,11 +642,17 @@ export async function applyTransfer(payout: any, t: AirwallexTransfer, source: '
   return { payoutStatus: nextStatus, gatewayStatus: t.status, review, changed };
 }
 
-async function setNoTransferState(payout: any, gatewayStatus: string, review: GatewayReview | null, extraData: Record<string, any> = {}) {
+export async function setNoTransferState(
+  payout: any,
+  gatewayStatus: string,
+  review: GatewayReview | null,
+  extraData: Record<string, any> = {},
+  provider: string = payout?.gatewayProvider || GATEWAY
+) {
   const { error } = await supabase
     .from('publisher_payouts')
     .update({
-      gatewayProvider: GATEWAY,
+      gatewayProvider: provider,
       gatewayStatus,
       gatewayReview: review,
       gatewayData: { ...(payout.gatewayData || {}), ...extraData },
@@ -621,6 +678,28 @@ export async function startAutomaticPayout(payoutId: string, adminEmail: string,
   const { data: payout, error: loadError } = await supabase.from('publisher_payouts').select('*').eq('_id', payoutId).maybeSingle();
   if (loadError) throw loadError;
   if (!payout) return { ok: false, httpStatus: 404, error: 'Payout not found' };
+
+  // SANDBOX GUARD. This admin reads the real payouts table. When a provider is
+  // connected to its sandbox (fake money), processing a real publisher's payout
+  // would mark it paid without paying anyone. Sandbox mode therefore only works
+  // on the test accounts listed in PAYOUT_SANDBOX_USER_IDS.
+  const sandboxProvider =
+    payout.paymentMethod === 'paypal' ? paypalIsSandbox() && paypalAutomationEnabled()
+    : payout.paymentMethod === 'bank_transfer' ? airwallexIsSandbox() && payoutsAutomationEnabled()
+    : false;
+  if (sandboxProvider) {
+    const allowed = String(process.env.PAYOUT_SANDBOX_USER_IDS || '').split(',').map((x) => x.trim()).filter(Boolean);
+    if (!allowed.includes(String(payout.userId))) {
+      return {
+        ok: false,
+        httpStatus: 409,
+        error: 'This admin is connected to the payment SANDBOX (fake money). It refuses to process a real publisher payout. Use the live admin, or a test account listed in PAYOUT_SANDBOX_USER_IDS.',
+      };
+    }
+  }
+
+  // PayPal payouts have their own pipeline (same rules, different provider).
+  if (payout.paymentMethod === 'paypal') return startPaypalPayout(payout, adminEmail, retry);
 
   if (!retry) {
     if (payout.status !== 'pending') {
@@ -785,7 +864,8 @@ async function settleCreateResult(row: any, res: AirwallexResult<AirwallexTransf
 
 /** Re-read one payout's transfer from Airwallex and apply it. */
 export async function syncPayout(payout: any, source: 'sync' | 'webhook' = 'sync'): Promise<{ changed: boolean; note: string }> {
-  if (payout.gatewayProvider !== GATEWAY) return { changed: false, note: 'not an Airwallex payout' };
+  if (payout.gatewayProvider === PAYPAL_GATEWAY) return syncPaypalPayout(payout, source);
+  if (payout.gatewayProvider !== GATEWAY) return { changed: false, note: 'not an automatic payout' };
 
   if (payout.gatewayTransferId) {
     const res = await getTransfer(payout.gatewayTransferId);
@@ -837,15 +917,15 @@ export async function syncPayout(payout: any, source: 'sync' | 'webhook' = 'sync
 export async function syncOpenPayouts(limit = 12) {
   const recent = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
   const [openRes, doneRes] = await Promise.all([
-    supabase.from('publisher_payouts').select('*').eq('gatewayProvider', GATEWAY).eq('status', 'processing').neq('gatewayStatus', STATUS_NOT_SENT).limit(limit),
-    supabase.from('publisher_payouts').select('*').eq('gatewayProvider', GATEWAY).eq('status', 'completed').not('gatewayTransferId', 'is', null).gte('processedAt', recent).limit(limit),
+    supabase.from('publisher_payouts').select('*').in('gatewayProvider', [GATEWAY, PAYPAL_GATEWAY]).eq('status', 'processing').neq('gatewayStatus', STATUS_NOT_SENT).limit(limit),
+    supabase.from('publisher_payouts').select('*').in('gatewayProvider', [GATEWAY, PAYPAL_GATEWAY]).eq('status', 'completed').not('gatewayTransferId', 'is', null).gte('processedAt', recent).limit(limit),
   ]);
-  const rows = [...(openRes.data || []), ...(doneRes.data || [])].filter((p) => !DEAD_STATUSES.has(p.gatewayStatus)).slice(0, limit);
+  const rows = [...(openRes.data || []), ...(doneRes.data || [])].filter((p) => !gatewayIsDead(p)).slice(0, limit);
   const results = await Promise.allSettled(rows.map((p) => syncPayout(p, 'sync')));
   let changed = results.filter((r) => r.status === 'fulfilled' && r.value.changed).length;
 
   // Compliance requests (needs the RFI read permission on the API key; skipped silently without it).
-  const live = rows.filter((p) => p.status === 'processing' && p.gatewayTransferId);
+  const live = rows.filter((p) => p.status === 'processing' && p.gatewayTransferId && p.gatewayProvider === GATEWAY);
   if (live.length > 0) {
     const rfis = await listOpenTransactionRfis(3000);
     if (rfis.kind === 'ok') {

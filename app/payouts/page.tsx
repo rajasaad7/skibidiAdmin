@@ -96,11 +96,22 @@ interface GatewayReview {
   details?: string[];
   manualAllowed?: boolean;
   canRetry?: boolean;
+  canCancel?: boolean;
   at?: string;
 }
 
-// Statuses in which no Airwallex transfer can still reach the publisher.
-const GATEWAY_DEAD = ['NOT_SENT', 'FAILED', 'CANCELLED'];
+// Statuses in which no automatic payout (Airwallex transfer or PayPal payout)
+// can still reach the publisher. Mirrors gatewayIsDead() on the server.
+const GATEWAY_DEAD = [
+  'NOT_SENT',
+  'FAILED',
+  'CANCELLED', // Airwallex
+  'RETURNED', 'REFUNDED', 'REVERSED', 'BLOCKED', 'BATCH_DENIED', 'BATCH_CANCELED', // PayPal
+];
+
+const gatewayName = (provider?: string | null) => (provider === 'paypal' ? 'PayPal' : 'Airwallex');
+const gatewayStatusLabel = (status?: string | null) =>
+  String(status || '').replace(/^BATCH_/, '').replace(/_/g, ' ').toLowerCase() || 'unknown';
 
 interface Payout {
   _id: string;
@@ -115,6 +126,7 @@ interface Payout {
     transfer?: {
       shortReference?: string | null;
       status?: string | null;
+      receiver?: string | null;
       walletCharged?: number | null;
       sourceCurrency?: string | null;
       recipientGets?: number | null;
@@ -170,13 +182,15 @@ export default function PayoutsPage() {
   const [detailsPayout, setDetailsPayout] = useState<Payout | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
-  const [actionLoading, setActionLoading] = useState<'approve' | 'complete' | 'processing' | 'reject' | 'retry' | 'sync' | null>(null);
+  const [actionLoading, setActionLoading] = useState<'approve' | 'complete' | 'processing' | 'reject' | 'retry' | 'sync' | 'cancel' | null>(null);
   // Result line of the last Airwallex action, shown inside the modal.
   const [actionNote, setActionNote] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null);
   // Admin ticked "the Airwallex transfer will not be paid, let me complete this manually".
   const [manualOverride, setManualOverride] = useState(false);
-  // Whether bank payouts are sent through Airwallex on "Start Processing".
-  const [autoPayouts, setAutoPayouts] = useState(false);
+  // Which payment methods are sent automatically on "Start Processing"
+  // (bank_transfer through Airwallex, paypal through PayPal Payouts).
+  const [autoMethods, setAutoMethods] = useState<Record<string, boolean>>({});
+  const isAutomatic = (payout: Payout) => Boolean(payout.paymentMethod && autoMethods[payout.paymentMethod]);
 
   const closeDetailsModal = () => {
     setDetailsPayout(null);
@@ -188,9 +202,9 @@ export default function PayoutsPage() {
     setManualOverride(false);
   };
 
-  // True while an Airwallex transfer for this payout could still be paid.
+  // True while an automatic payout for this request could still be paid.
   const hasLiveTransfer = (payout: Payout) =>
-    payout.gatewayProvider === 'airwallex' &&
+    !!payout.gatewayProvider &&
     !!payout.gatewayStatus &&
     !GATEWAY_DEAD.includes(payout.gatewayStatus);
 
@@ -420,7 +434,7 @@ export default function PayoutsPage() {
         });
         const data = await res.json().catch(() => ({}));
         if (cancelled) return;
-        setAutoPayouts(Boolean(data?.enabled));
+        setAutoMethods(data?.automatic || {});
         if (data?.changed > 0) fetchPayouts();
       } catch {
         // The list still works without it.
@@ -440,7 +454,7 @@ export default function PayoutsPage() {
   // Whatever the answer (even an error or a timeout), the payout is reloaded so
   // the modal shows its real state before the admin does anything else.
   const runGatewayAction = async (
-    kind: 'processing' | 'retry' | 'sync',
+    kind: 'processing' | 'retry' | 'sync' | 'cancel',
     url: string,
     payoutId: string
   ) => {
@@ -475,6 +489,8 @@ export default function PayoutsPage() {
     runGatewayAction('retry', '/api/payouts/airwallex/retry', payoutId);
   const handleCheckStatus = (payoutId: string) =>
     runGatewayAction('sync', '/api/payouts/airwallex/sync', payoutId);
+  const handleCancelUnclaimed = (payoutId: string) =>
+    runGatewayAction('cancel', '/api/payouts/paypal/cancel-unclaimed', payoutId);
 
   const handleMarkAsPaid = async (payoutId: string) => {
     // Reuse the same endpoint for both the pending fast-path and the
@@ -659,7 +675,7 @@ export default function PayoutsPage() {
                                   </span>
                                 ) : payout.status === 'processing' && hasLiveTransfer(payout) ? (
                                   <span className="text-[11px] text-gray-500">
-                                    Airwallex: {String(payout.gatewayStatus).replace(/_/g, ' ').toLowerCase()}
+                                    {gatewayName(payout.gatewayProvider)}: {gatewayStatusLabel(payout.gatewayStatus)}
                                   </span>
                                 ) : null}
                               </div>
@@ -957,14 +973,24 @@ export default function PayoutsPage() {
                               {actionLoading === 'retry' ? 'Retrying…' : 'Retry automatic payout'}
                             </button>
                           )}
-                          {hasLiveTransfer(detailsPayout) && (
+                          {detailsPayout.gatewayReview.canCancel && (
+                            <button
+                              onClick={() => handleCancelUnclaimed(detailsPayout._id)}
+                              disabled={actionLoading !== null}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 transition disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                              {actionLoading === 'cancel' ? 'Cancelling…' : 'Cancel unclaimed payout'}
+                            </button>
+                          )}
+                          {hasLiveTransfer(detailsPayout) && !!detailsPayout.gatewayTransferId && (
                             <button
                               onClick={() => handleCheckStatus(detailsPayout._id)}
                               disabled={actionLoading !== null}
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-100 transition disabled:opacity-50 disabled:cursor-not-allowed"
                             >
                               <RefreshCw className="w-3.5 h-3.5" />
-                              {actionLoading === 'sync' ? 'Checking…' : 'Check Airwallex status'}
+                              {actionLoading === 'sync' ? 'Checking…' : `Check ${gatewayName(detailsPayout.gatewayProvider)} status`}
                             </button>
                           )}
                         </div>
@@ -979,13 +1005,15 @@ export default function PayoutsPage() {
                 </div>
               )}
 
-              {/* Airwallex transfer facts */}
-              {detailsPayout.gatewayProvider === 'airwallex' && (detailsPayout.gatewayData?.transfer || hasLiveTransfer(detailsPayout)) && (
+              {/* Automatic payout facts (Airwallex transfer or PayPal payout) */}
+              {!!detailsPayout.gatewayProvider && (detailsPayout.gatewayData?.transfer || hasLiveTransfer(detailsPayout)) && (
                 <div className="rounded-lg border border-blue-200 bg-blue-50 p-4 space-y-2" data-testid="gateway-transfer">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="text-sm font-semibold text-blue-900">Airwallex transfer</div>
+                    <div className="text-sm font-semibold text-blue-900">
+                      {detailsPayout.gatewayProvider === 'paypal' ? 'PayPal payout' : 'Airwallex transfer'}
+                    </div>
                     <span className="inline-flex px-2 py-0.5 text-xs font-semibold rounded-full bg-white text-blue-800 border border-blue-200">
-                      {String(detailsPayout.gatewayStatus || '').replace(/_/g, ' ').toLowerCase() || 'unknown'}
+                      {gatewayStatusLabel(detailsPayout.gatewayStatus)}
                     </span>
                   </div>
                   {(() => {
@@ -993,17 +1021,19 @@ export default function PayoutsPage() {
                     if (!t) {
                       return (
                         <p className="text-sm text-blue-800">
-                          The request was sent to Airwallex but no transfer is confirmed yet.
+                          The request was sent to {gatewayName(detailsPayout.gatewayProvider)} but nothing is confirmed yet.
                         </p>
                       );
                     }
                     const rows: [string, string][] = [];
+                    const isPaypal = detailsPayout.gatewayProvider === 'paypal';
                     if (t.shortReference) rows.push(['Reference', t.shortReference]);
-                    if (t.walletCharged != null) rows.push(['Wallet charged', `${Number(t.walletCharged).toFixed(2)} ${t.sourceCurrency || ''}`]);
+                    if (t.receiver) rows.push(['Sent to', t.receiver]);
+                    if (t.walletCharged != null) rows.push([isPaypal ? 'Amount sent' : 'Wallet charged', `${Number(t.walletCharged).toFixed(2)} ${t.sourceCurrency || ''}`]);
                     if (t.recipientGets != null) rows.push(['Recipient gets', `${Number(t.recipientGets).toLocaleString()} ${t.transferCurrency || ''}`]);
                     if (t.feeAmount != null) {
                       rows.push([
-                        'Airwallex fee',
+                        isPaypal ? 'PayPal fee' : 'Airwallex fee',
                         `${Number(t.feeAmount).toFixed(2)} ${t.feeCurrency || ''}${t.feePaidBy ? ` · paid by ${t.feePaidBy === 'PAYER' ? 'us' : 'recipient'}` : ''}`,
                       ]);
                     }
@@ -1025,7 +1055,7 @@ export default function PayoutsPage() {
                         ? `Updated ${new Date(detailsPayout.gatewayUpdatedAt + (detailsPayout.gatewayUpdatedAt.endsWith('Z') ? '' : 'Z')).toLocaleString()}`
                         : ''}
                     </span>
-                    {detailsPayout.status === 'processing' && !detailsPayout.gatewayReview && hasLiveTransfer(detailsPayout) && (
+                    {detailsPayout.status === 'processing' && !detailsPayout.gatewayReview && hasLiveTransfer(detailsPayout) && !!detailsPayout.gatewayTransferId && (
                       <button
                         onClick={() => handleCheckStatus(detailsPayout._id)}
                         disabled={actionLoading !== null}
@@ -1110,8 +1140,8 @@ export default function PayoutsPage() {
                   <div>
                     <h4 className="text-sm font-semibold text-gray-900 mb-3">Start Processing</h4>
                     <p className="text-xs text-gray-500 mb-2">
-                      {autoPayouts && detailsPayout.paymentMethod === 'bank_transfer'
-                        ? 'Sends this payout through Airwallex now. It completes on its own once Airwallex confirms it is paid. If it cannot be sent, you will see why here and can pay it manually.'
+                      {isAutomatic(detailsPayout)
+                        ? `Sends this payout through ${detailsPayout.paymentMethod === 'paypal' ? 'PayPal' : 'Airwallex'} now. It completes on its own once it is confirmed paid. If it cannot be sent, you will see why here and can pay it manually.`
                         : 'Mark this request as in progress while you make the transfer.'}
                     </p>
                     <button
@@ -1121,8 +1151,10 @@ export default function PayoutsPage() {
                     >
                       <RefreshCw className="w-4 h-4" />
                       {actionLoading === 'processing'
-                        ? (autoPayouts && detailsPayout.paymentMethod === 'bank_transfer' ? 'Sending…' : 'Updating…')
-                        : (autoPayouts && detailsPayout.paymentMethod === 'bank_transfer' ? 'Start Processing (send via Airwallex)' : 'Mark as Processing')}
+                        ? (isAutomatic(detailsPayout) ? 'Sending…' : 'Updating…')
+                        : (isAutomatic(detailsPayout)
+                            ? `Start Processing (send via ${detailsPayout.paymentMethod === 'paypal' ? 'PayPal' : 'Airwallex'})`
+                            : 'Mark as Processing')}
                     </button>
                   </div>
 
@@ -1177,10 +1209,10 @@ export default function PayoutsPage() {
                 </div>
               ) : detailsPayout.status === 'processing' && hasLiveTransfer(detailsPayout) && !manualOverride ? (
                 <div className="border-t border-gray-200 pt-5 space-y-3">
-                  <h4 className="text-sm font-semibold text-gray-900">Handled by Airwallex</h4>
+                  <h4 className="text-sm font-semibold text-gray-900">Handled by {gatewayName(detailsPayout.gatewayProvider)}</h4>
                   <p className="text-sm text-gray-600">
-                    This payout completes on its own when Airwallex confirms the transfer is paid. Manual completion and
-                    rejection are locked so the publisher cannot be paid twice.
+                    This payout completes on its own when {gatewayName(detailsPayout.gatewayProvider)} confirms it is paid.
+                    Manual completion and rejection are locked so the publisher cannot be paid twice.
                   </p>
                   <label className="flex items-start gap-2 text-sm text-gray-700">
                     <input
@@ -1190,8 +1222,8 @@ export default function PayoutsPage() {
                       className="mt-0.5 h-4 w-4 rounded border-gray-300 accent-red-600"
                     />
                     <span>
-                      I checked in Airwallex that this transfer is cancelled or will not be paid. Let me complete this
-                      payout manually.
+                      I checked in {gatewayName(detailsPayout.gatewayProvider)} that this payout is cancelled or will not be
+                      paid. Let me complete this payout manually.
                     </span>
                   </label>
                 </div>
@@ -1199,8 +1231,8 @@ export default function PayoutsPage() {
                 <div className="border-t border-gray-200 pt-5 space-y-4">
                   {hasLiveTransfer(detailsPayout) && (
                     <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-                      Manual override is on. Complete this only if you paid the publisher yourself and the Airwallex
-                      transfer cannot go through.{' '}
+                      Manual override is on. Complete this only if you paid the publisher yourself and the{' '}
+                      {gatewayName(detailsPayout.gatewayProvider)} payout cannot go through.{' '}
                       <button className="underline font-medium" onClick={() => setManualOverride(false)}>
                         Cancel override
                       </button>

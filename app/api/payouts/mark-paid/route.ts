@@ -36,7 +36,7 @@ export async function POST(request: NextRequest) {
         {
           success: false,
           code: 'LIVE_TRANSFER',
-          error: 'An Airwallex transfer for this payout may still be paid. Completing it manually could pay the publisher twice.',
+          error: 'An automatic payout for this request may still be paid. Completing it manually could pay the publisher twice.',
         },
         { status: 409 }
       );

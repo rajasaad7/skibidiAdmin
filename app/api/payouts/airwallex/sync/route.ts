@@ -3,6 +3,8 @@ import { requireSuperAdmin } from '@/lib/auth';
 import { supabase } from '@/lib/supabase';
 import { payoutsAutomationEnabled, syncOpenPayouts, syncPayout } from '@/lib/payoutGateway';
 import { airwallexConfigured } from '@/lib/airwallex';
+import { paypalConfigured } from '@/lib/paypalPayouts';
+import { paypalAutomationEnabled } from '@/lib/paypalGateway';
 
 /**
  * Re-read Airwallex and update payouts. With a payoutId: that payout only
@@ -13,8 +15,10 @@ import { airwallexConfigured } from '@/lib/airwallex';
 export async function POST(request: NextRequest) {
   const admin = await requireSuperAdmin();
   if (!admin.ok) return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
-  if (!airwallexConfigured()) {
-    return NextResponse.json({ success: true, enabled: false, checked: 0, changed: 0 });
+  // Which payment methods are sent automatically on "Start Processing".
+  const automatic = { bank_transfer: payoutsAutomationEnabled(), paypal: paypalAutomationEnabled() };
+  if (!airwallexConfigured() && !paypalConfigured()) {
+    return NextResponse.json({ success: true, enabled: false, automatic, checked: 0, changed: 0 });
   }
 
   try {
@@ -26,11 +30,11 @@ export async function POST(request: NextRequest) {
       if (error) throw error;
       if (!payout) return NextResponse.json({ success: false, error: 'Payout not found' }, { status: 404 });
       const result = await syncPayout(payout, 'sync');
-      return NextResponse.json({ success: true, enabled: payoutsAutomationEnabled(), checked: 1, changed: result.changed ? 1 : 0, note: result.note });
+      return NextResponse.json({ success: true, enabled: automatic.bank_transfer || automatic.paypal, automatic, checked: 1, changed: result.changed ? 1 : 0, note: result.note });
     }
 
     const result = await syncOpenPayouts();
-    return NextResponse.json({ success: true, enabled: payoutsAutomationEnabled(), ...result });
+    return NextResponse.json({ success: true, enabled: automatic.bank_transfer || automatic.paypal, automatic, ...result });
   } catch (error) {
     console.error('Error syncing Airwallex payouts:', error);
     return NextResponse.json({ success: false, error: 'Could not check Airwallex' }, { status: 500 });

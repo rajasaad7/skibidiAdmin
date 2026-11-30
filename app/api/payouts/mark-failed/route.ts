@@ -70,7 +70,7 @@ export async function POST(request: NextRequest) {
           success: false,
           code: 'LIVE_TRANSFER',
           error:
-            'An Airwallex transfer for this payout may still be paid, so it cannot be rejected and refunded. Cancel the transfer in Airwallex, press "Check Airwallex status", then reject.',
+            'An automatic payout for this request may still be paid, so it cannot be rejected and refunded. Cancel it at the provider (Airwallex or PayPal), press "Check status", then reject.',
         },
         { status: 409 }
       );

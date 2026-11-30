@@ -10,6 +10,8 @@ const PUBLIC_API_PATHS = new Set<string>([
   '/api/auth/logout',
   // Airwallex transfer webhooks: authenticated by HMAC signature in the route.
   '/api/webhooks/airwallex',
+  // PayPal Payouts webhooks: authenticated by PayPal signature verification in the route.
+  '/api/webhooks/paypal-payouts',
 ]);
 
 export async function middleware(request: NextRequest) {
