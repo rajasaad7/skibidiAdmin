@@ -1,57 +1,38 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { supabase } from '@/lib/supabase';
+import { requireSuperAdmin } from '@/lib/auth';
+import { startAutomaticPayout } from '@/lib/payoutGateway';
 
 /**
- * Move a payout from "pending" to "processing".
- * No balance changes here — the balance was already deducted when the
- * payout request was created. This is purely a status transition the admin
- * uses to mark a request as in progress while making the transfer.
+ * "Start processing": move a payout from pending to processing.
+ *
+ * The balance was already deducted when the publisher requested the payout.
+ * For a bank payout (when Airwallex automation is on) this is the ONLY place
+ * that creates the Airwallex transfer, so nothing is ever sent during the hold
+ * period. Anything that cannot be sent leaves the payout in processing with a
+ * review box telling the admin what to do. PayPal / Payoneer payouts just move
+ * to processing, as before.
  */
 export async function POST(request: NextRequest) {
+  const admin = await requireSuperAdmin();
+  if (!admin.ok) return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+
   try {
-    const { payoutId } = await request.json();
-
+    const body = await request.json().catch(() => null);
+    const payoutId = typeof body?.payoutId === 'string' ? body.payoutId.trim() : '';
     if (!payoutId) {
-      return NextResponse.json(
-        { success: false, error: 'payoutId is required' },
-        { status: 400 }
-      );
+      return NextResponse.json({ success: false, error: 'payoutId is required' }, { status: 400 });
     }
 
-    // Only pending payouts can move to processing.
-    const { data: payout, error: fetchError } = await supabase
-      .from('publisher_payouts')
-      .select('_id, status')
-      .eq('_id', payoutId)
-      .single();
-
-    if (fetchError) throw fetchError;
-    if (!payout) {
-      return NextResponse.json(
-        { success: false, error: 'Payout not found' },
-        { status: 404 }
-      );
+    const outcome = await startAutomaticPayout(payoutId, admin.email, false);
+    if (!outcome.ok) {
+      return NextResponse.json({ success: false, error: outcome.error }, { status: outcome.httpStatus });
     }
-
-    if (payout.status !== 'pending') {
-      return NextResponse.json(
-        { success: false, error: `Cannot move a ${payout.status} payout to processing` },
-        { status: 400 }
-      );
-    }
-
-    const { error } = await supabase
-      .from('publisher_payouts')
-      .update({ status: 'processing' })
-      .eq('_id', payoutId);
-
-    if (error) throw error;
-
-    return NextResponse.json({ success: true });
+    return NextResponse.json({ success: true, mode: outcome.mode, message: outcome.message });
   } catch (error) {
-    console.error('Error marking payout as processing:', error);
+    console.error('Error starting payout processing:', error);
+    // The payout may already be in processing: the page reloads it and shows its real state.
     return NextResponse.json(
-      { success: false, error: 'Failed to mark payout as processing' },
+      { success: false, error: 'Something went wrong while starting the payout. Reload and check its status before retrying.' },
       { status: 500 }
     );
   }

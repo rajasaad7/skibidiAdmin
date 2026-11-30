@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
 import { refundPayout } from '@/lib/publisherBalanceHelper';
+import { requireSuperAdmin } from '@/lib/auth';
+import { transferMayStillPay, logEvent } from '@/lib/payoutGateway';
 
 /**
  * Mark a payout as failed and refund the deducted amount (payout + fee)
@@ -11,6 +13,9 @@ import { refundPayout } from '@/lib/publisherBalanceHelper';
  * rather than ending up marked failed with no money returned to the user.
  */
 export async function POST(request: NextRequest) {
+  const admin = await requireSuperAdmin();
+  if (!admin.ok) return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+
   try {
     const body = await request.json().catch(() => null);
     const payoutId = typeof body?.payoutId === 'string' ? body.payoutId.trim() : '';
@@ -31,7 +36,7 @@ export async function POST(request: NextRequest) {
 
     const { data: payout, error: fetchError } = await supabase
       .from('publisher_payouts')
-      .select('"userId", amount, "payoutFee", status, "payoutTransactionId", "feeTransactionId"')
+      .select('"userId", amount, "payoutFee", status, "payoutTransactionId", "feeTransactionId", "gatewayProvider", "gatewayStatus", "gatewayTransferId"')
       .eq('_id', payoutId)
       .single();
 
@@ -53,6 +58,21 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { success: false, error: 'Cannot fail a completed payout' },
         { status: 400 }
+      );
+    }
+
+    // Rejecting refunds the publisher's balance. While an Airwallex transfer
+    // could still be paid, that would hand the money over twice (transfer +
+    // refund), so it is refused outright: cancel the transfer in Airwallex first.
+    if (transferMayStillPay(payout)) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: 'LIVE_TRANSFER',
+          error:
+            'An Airwallex transfer for this payout may still be paid, so it cannot be rejected and refunded. Cancel the transfer in Airwallex, press "Check Airwallex status", then reject.',
+        },
+        { status: 409 }
       );
     }
 
@@ -115,7 +135,8 @@ export async function POST(request: NextRequest) {
       .update({
         status: 'failed',
         notes: reason,
-        processedAt: new Date().toISOString()
+        processedAt: new Date().toISOString(),
+        gatewayReview: null
       })
       .eq('_id', payoutId);
 
@@ -128,6 +149,10 @@ export async function POST(request: NextRequest) {
         error: updateError
       });
       throw updateError;
+    }
+
+    if (payout.gatewayProvider) {
+      await logEvent(payoutId, 'admin', 'manual.rejected', payout.gatewayStatus || null, { admin: admin.email, reason });
     }
 
     return NextResponse.json({ success: true });

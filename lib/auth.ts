@@ -11,6 +11,19 @@ export async function checkAuth() {
   return session !== null;
 }
 
+/**
+ * Super admin check for money-moving routes. The role comes from the signed
+ * session token; the unsigned role cookie is used only for a legacy session.
+ */
+export async function requireSuperAdmin(): Promise<{ ok: boolean; email: string }> {
+  const cookieStore = await cookies();
+  const session = await verifySessionToken(cookieStore.get('super_admin_auth')?.value);
+  if (!session) return { ok: false, email: '' };
+  if ('role' in session) return { ok: session.role === 'super_admin', email: session.email };
+  const role = (cookieStore.get('user_role')?.value as UserRole) || 'super_admin';
+  return { ok: role === 'super_admin', email: cookieStore.get('super_admin_email')?.value || 'admin' };
+}
+
 export async function getAdminEmail() {
   const cookieStore = await cookies();
   return cookieStore.get('super_admin_email')?.value || 'admin@linkwatcher.io';

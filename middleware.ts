@@ -8,6 +8,8 @@ import { verifySessionToken } from '@/lib/session';
 const PUBLIC_API_PATHS = new Set<string>([
   '/api/auth/login',
   '/api/auth/logout',
+  // Airwallex transfer webhooks: authenticated by HMAC signature in the route.
+  '/api/webhooks/airwallex',
 ]);
 
 export async function middleware(request: NextRequest) {
