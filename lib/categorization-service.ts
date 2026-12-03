@@ -534,7 +534,11 @@ async function categorizeDomainWithAI(
   const { title, description: metaDescription, content, htmlLang } = metadata;
 
   try {
-    const categoryList = categories.map(cat => `- ${cat.name}`).join('\n');
+    // "Uncategorized" means "not processed yet", so the model never gets it as a choice.
+    // A site that cannot be judged is filed under "General".
+    const selectable = categories.filter(cat => cat.name.trim().toLowerCase() !== 'uncategorized');
+    const generalCategory = selectable.find(cat => cat.name.trim().toLowerCase() === 'general') || null;
+    const categoryList = selectable.map(cat => `- ${cat.name}`).join('\n');
 
     const tldCountry = countryCodeFromTld(domainName);
     const declaredLang = primaryLanguageCode(htmlLang);
@@ -552,6 +556,7 @@ Categories (pick exactly one name from this list):
 ${categoryList}
 
 Rules:
+- category: one name from the list above, exactly as written. If the site covers many topics or cannot be judged, answer "General". Never answer "Uncategorized".
 - language: ISO 639-1 code of the language the title/description/content are actually written in. The HTML lang attribute is a hint; the text itself wins if they disagree.
 - country: exactly ONE ISO 3166-1 alpha-2 code, the single primary audience/market the site serves (never a list, never a region). A country-code TLD (.fr, .de, .co.uk ...) is a strong signal, so use it unless the content clearly targets another country. For generic TLDs infer from language, currency, addresses, phone formats or place names; if the audience spans several countries pick the primary one; use "UNKNOWN" if there is no real evidence. Never default to US.
 - prohibitedNiche: the restricted niche the site belongs to, or "none": ${nicheList}.
@@ -585,9 +590,9 @@ Return JSON only, exactly this shape (replace the placeholders):
         const aiResponse = JSON.parse(jsonMatch[0]);
 
         // Find the matching category ID
-        const matchedCategory = categories.find(
-          cat => cat.name.toLowerCase() === aiResponse.category.toLowerCase()
-        );
+        // An answer outside the list (or "Uncategorized") is filed under "General".
+        const answered = String(aiResponse.category || '').trim().toLowerCase();
+        const matchedCategory = selectable.find(cat => cat.name.trim().toLowerCase() === answered) || generalCategory;
 
         // Language: model answer, falling back to the page's declared html lang.
         let langCode: string | null = String(aiResponse.language || '').toLowerCase().split(/[-_]/)[0] || null;
@@ -642,7 +647,7 @@ Return JSON only, exactly this shape (replace the placeholders):
 
         return {
           domainName,
-          suggestedCategory: aiResponse.category,
+          suggestedCategory: matchedCategory?.name || aiResponse.category,
           categoryId: matchedCategory?._id || null,
           suggestedLanguage: languageFullName,
           suggestedCountry: countryFullName,
