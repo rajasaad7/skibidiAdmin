@@ -1,10 +1,5 @@
-import Groq from 'groq-sdk';
+import { completeText } from '@/lib/llm';
 import { PROHIBITED_NICHES, prohibitedNicheLabel, screenProhibitedNiche } from '@/lib/prohibited-niches';
-
-// Initialize Groq client
-const groq = new Groq({
-  apiKey: process.env.GROQ_API_KEY || '',
-});
 
 interface DomainInfo {
   domainName: string;
@@ -570,23 +565,16 @@ Return JSON only, exactly this shape (replace the placeholders):
     let lastError;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const chatCompletion = await groq.chat.completions.create({
-          messages: [
-            {
-              role: 'user',
-              content: prompt,
-            },
-          ],
-          // Groq retired llama-3.1-8b-instant (Aug 2026). gpt-oss-20b is the small/fast
-          // replacement; low reasoning effort + a wider completion budget so the
-          // reasoning tokens never starve the JSON answer.
+        // Provider comes from AI_PROVIDER (lib/llm.ts). The settings below are the Groq
+        // ones: gpt-oss-20b is the small/fast model (llama-3.1-8b-instant was retired in
+        // Aug 2026); low reasoning effort + a wider completion budget so the reasoning
+        // tokens never starve the JSON answer.
+        const responseText = await completeText(prompt, {
           model: 'openai/gpt-oss-20b',
-          reasoning_effort: 'low',
+          reasoningEffort: 'low',
           temperature: 0.2,
-          max_completion_tokens: 400,
+          maxCompletionTokens: 400,
         });
-
-        const responseText = chatCompletion.choices[0]?.message?.content || '';
 
         // Parse the AI response
         const jsonMatch = responseText.match(/\{[\s\S]*\}/);
