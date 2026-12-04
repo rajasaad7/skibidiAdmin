@@ -16,7 +16,7 @@ type ApiKey = {
 type ApiEvent = { _id: string; keyId: string | null; type: string; ip: string | null; detail: any; createdAt: string };
 type ApiOrder = { _id: string; orderNumber: string; status: string; totalPrice: number | string; createdAt: string; paidAt: string | null; completedAt: string | null; metadata: any; domains?: { domainName?: string } | null };
 type Payload = {
-  enabled: boolean; grantedAt: string | null; grantedBy: string | null; keys: ApiKey[];
+  enabled: boolean; enterpriseAccess?: string | null; grantedAt: string | null; grantedBy: string | null; keys: ApiKey[];
   stats: { activeKeys: number; revokedKeys: number; apiOrders: number; spend24h: number; spendTotal: number; lastUsedAt: string | null };
   orders: ApiOrder[]; events: ApiEvent[]; eventsPagination: { page: number; limit: number; total: number; totalPages: number }; eventTypes: string[];
 };
@@ -128,7 +128,7 @@ export default function PartnerApiDrawer({ userId, userName, open, onClose }: { 
             <p className="text-sm text-gray-500 mt-0.5">
               {data ? (data.enabled
                 ? `Enabled ${data.grantedAt ? new Date(data.grantedAt).toLocaleDateString() : ''}${data.grantedBy ? ` by ${data.grantedBy}` : ''}`
-                : 'Not enabled') : 'Loading...'}
+                : data.enterpriseAccess ? `Has access through ${data.enterpriseAccess} (admin switch off)` : 'Not enabled') : 'Loading...'}
             </p>
           </div>
           <button onClick={onClose} className="text-gray-400 hover:text-gray-600 transition" aria-label="Close">
@@ -167,7 +167,7 @@ export default function PartnerApiDrawer({ userId, userName, open, onClose }: { 
                 ))}
               </div>
               <dl className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2 text-sm">
-                <dt className="text-gray-500">Status</dt><dd className="text-gray-900 font-medium">{data.enabled ? 'Enabled' : 'Not enabled'}</dd>
+                <dt className="text-gray-500">Status</dt><dd className="text-gray-900 font-medium">{data.enabled ? 'Enabled' : data.enterpriseAccess ? `Has access through ${data.enterpriseAccess}` : 'Not enabled'}</dd>
                 <dt className="text-gray-500">Granted</dt><dd className="text-gray-900">{data.grantedAt ? `${fmt(data.grantedAt)} by ${data.grantedBy || 'unknown'}` : 'Never'}</dd>
                 <dt className="text-gray-500">Revoked keys</dt><dd className="text-gray-900">{stats?.revokedKeys ?? 0}</dd>
                 <dt className="text-gray-500">Last API use</dt><dd className="text-gray-900">{fmt(stats?.lastUsedAt)}</dd>

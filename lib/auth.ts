@@ -67,7 +67,7 @@ export async function clearAuth() {
 
 export function getAllowedPages(role: UserRole): string[] {
   if (role === 'super_admin') {
-    return ['/dashboard', '/activity', '/users', '/affiliates', '/domains', '/orders', '/payouts', '/kyc-check', '/indexer', '/contacts', '/moderation-requests', '/bugs'];
+    return ['/dashboard', '/activity', '/users', '/affiliates', '/domains', '/orders', '/payouts', '/kyc-check', '/indexer', '/contacts', '/conversations', '/moderation-requests', '/bugs'];
   }
   if (role === 'colleague') {
     return ['/domains', '/activity', '/contacts'];

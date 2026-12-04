@@ -62,6 +62,7 @@ export async function GET(request: NextRequest) {
       { data: orders },
       { data: paidApiOrders },
       { count: apiOrdersCount },
+      { data: resolvedPro },
     ] = await Promise.all([
       supabase.from('users').select('_id, apiAccessEnabled, apiAccessGrantedAt, apiAccessGrantedBy').eq('_id', userId).maybeSingle(),
       supabase.from('marketplace_api_keys')
@@ -77,6 +78,10 @@ export async function GET(request: NextRequest) {
       supabase.from('marketplace_orders')
         .select('_id', { count: 'exact', head: true })
         .eq('buyerId', userId).eq('orderSource', 'api'),
+      // The switch on this page is the admin flag. A user can also have API
+      // access through Marketplace Enterprise (subscription, grant, or included
+      // with an Agency / Enterprise monitoring plan).
+      supabase.rpc('resolve_marketplace_pro', { p_user_id: userId }),
     ]);
     if (userErr) throw userErr;
     if (!user) return NextResponse.json({ error: 'User not found' }, { status: 404 });
@@ -100,10 +105,16 @@ export async function GET(request: NextRequest) {
     const activeKeys = keyRows.filter((k: any) => !k.revokedAt && (!k.expiresAt || new Date(k.expiresAt) > new Date())).length;
     const lastUsedAt = keyRows.reduce((m: string | null, k: any) => (k.lastUsedAt && (!m || k.lastUsedAt > m) ? k.lastUsedAt : m), null);
 
+    const pro = (resolvedPro || null) as { tier?: string | null; planIncludesEnterprise?: boolean; bundlePlan?: string | null } | null;
+    const enterpriseAccess = pro?.tier === 'enterprise'
+      ? (pro.planIncludesEnterprise ? `${pro.bundlePlan || 'Agency or Enterprise'} monitoring plan` : 'Marketplace Enterprise')
+      : null;
+
     const total = eventsTotal || 0;
     return NextResponse.json({
       success: true,
       enabled: !!user.apiAccessEnabled,
+      enterpriseAccess,
       grantedAt: user.apiAccessGrantedAt || null,
       grantedBy: user.apiAccessGrantedBy || null,
       keys: keyRows,

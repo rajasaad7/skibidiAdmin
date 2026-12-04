@@ -178,7 +178,7 @@ export default function UserDetailsPage() {
   const [unsuspendModal, setUnsuspendModal] = useState<{ open: boolean; userName: string } | null>(null);
   const [unsuspending, setUnsuspending] = useState(false);
   // Partner API access (per-user toggle, super_admin only)
-  const [apiAccess, setApiAccess] = useState<{ enabled: boolean; grantedAt: string | null; grantedBy: string | null; keys: any[]; events: any[]; stats?: any } | null>(null);
+  const [apiAccess, setApiAccess] = useState<{ enabled: boolean; enterpriseAccess?: string | null; grantedAt: string | null; grantedBy: string | null; keys: any[]; events: any[]; stats?: any } | null>(null);
   const [apiDrawerOpen, setApiDrawerOpen] = useState(false);
   const [apiAccessModal, setApiAccessModal] = useState<{ enable: boolean } | null>(null);
   const [apiAccessSaving, setApiAccessSaving] = useState(false);
@@ -748,6 +748,10 @@ export default function UserDetailsPage() {
               {apiAccess.enabled ? (
                 <span className="inline-flex px-3 py-1 text-sm font-semibold rounded-full bg-blue-100 text-blue-800">
                   Enabled{apiAccess.grantedAt ? ` ${new Date(apiAccess.grantedAt).toLocaleDateString()}` : ''}{apiAccess.grantedBy ? ` by ${apiAccess.grantedBy}` : ''}
+                </span>
+              ) : apiAccess.enterpriseAccess ? (
+                <span className="inline-flex px-3 py-1 text-sm font-semibold rounded-full bg-blue-50 text-blue-800" title="The admin switch is off. This user has partner API access through Marketplace Enterprise.">
+                  Has access · {apiAccess.enterpriseAccess}
                 </span>
               ) : (
                 <span className="inline-flex px-3 py-1 text-sm font-semibold rounded-full bg-gray-100 text-gray-700">Not enabled</span>

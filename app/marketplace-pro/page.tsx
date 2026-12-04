@@ -761,7 +761,8 @@ export default function MarketplaceProPage() {
               </div>
               <p className="text-[11px] text-gray-400">
                 The user&apos;s workspace runs on this plan through the chosen day (UTC), then automatically
-                returns to Free. Marketplace Pro is included while it is active. The user gets a
+                returns to Free. Marketplace Pro is included while it is active, and Marketplace Enterprise
+                (Conversations and partner API) on the Agency and Enterprise plans. The user gets a
                 notification email, and users with a live paid subscription cannot be granted over.
               </p>
 

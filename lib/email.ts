@@ -176,7 +176,7 @@ export function formatProGrantedEmail(data: {
       'See every domain name and URL in the marketplace',
       'Search listings by domain name and URL',
       'Post buyer requests and receive publisher offers',
-      'Unlimited Pluto conversations',
+      'Unlimited chats with Pluto',
       'Reveal domains instantly, no weekly unlock limit',
     ],
     ctaLabel: 'Browse the marketplace',
@@ -192,6 +192,9 @@ export function formatPlanGrantedEmail(data: {
   planName: string;
   untilText: string;
 }) {
+  // Agency and Enterprise plans include Marketplace Enterprise for the plan
+  // owner; every other paid plan includes Marketplace Pro.
+  const includesEnterprise = /^(agency|enterprise)\b/i.test((data.planName || '').trim());
   return buildLwGrantEmailShell({
     tagline: 'Backlink & Keyword Rank Monitoring',
     footerLabel: 'LinkWatcher',
@@ -207,7 +210,9 @@ export function formatPlanGrantedEmail(data: {
       'Keyword rank tracking',
       'Advanced analytics, reports and alerts',
       'Higher link, keyword and project limits',
-      'Marketplace Pro included at no extra cost',
+      includesEnterprise
+        ? 'Marketplace Enterprise included at no extra cost: Conversations with publishers and partner API access'
+        : 'Marketplace Pro included at no extra cost',
     ],
     ctaLabel: 'Open your dashboard',
     url: 'https://app.linkwatcher.io/dashboard',
