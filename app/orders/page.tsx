@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { RefreshCw, Edit2, X, Trash2, MessageCircle, Send, XCircle, Sparkles, HelpCircle, Pause, ArrowRight, Copy, ChevronDown, Check, Ban, Plug } from 'lucide-react';
 import toast, { Toaster } from 'react-hot-toast';
+import OrderArticleContent from '@/components/OrderArticleContent';
 
 
 interface Order {
@@ -1665,6 +1666,11 @@ export default function OrdersPage() {
                     )}
                   </div>
                 </div>
+
+                {/* API / AI assistant orders carry the article inline instead of a Google Docs link */}
+                {articleContent.trim() && !(editingOrder.googleDocsLink || '').trim() && (
+                  <OrderArticleContent key={editingOrder._id} content={articleContent} title={editingOrder.articleTitle} />
+                )}
 
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
