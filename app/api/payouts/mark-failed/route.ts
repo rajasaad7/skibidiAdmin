@@ -8,9 +8,9 @@ import { transferMayStillPay, logEvent } from '@/lib/payoutGateway';
  * Mark a payout as failed and refund the deducted amount (payout + fee)
  * back to the publisher's balance.
  *
- * Order of operations: refund first, then flip status to 'failed'. If the
- * refund fails the payout stays in its prior state so an admin can retry,
- * rather than ending up marked failed with no money returned to the user.
+ * Order of operations: claim the payout (status -> 'failed', only one request
+ * can win), then refund what the ledger shows was deducted. If the refund
+ * fails the status is put back so an admin can retry.
  */
 export async function POST(request: NextRequest) {
   const admin = await requireSuperAdmin();
@@ -76,61 +76,34 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Source of truth for what was actually deducted is the ledger, not the
-    // payout row's amount/payoutFee columns (legacy rows may have payoutFee=0
-    // even when a fee transaction was written).
-    const txIds = [payout.payoutTransactionId, payout.feeTransactionId].filter(Boolean);
+    // Source of truth for what was actually deducted is the ledger, read by
+    // payout id: every payout / fee debit and every refund already written
+    // for this payout. Nothing deducted (a request whose debit never
+    // happened) or already refunded means there is nothing to give back.
+    const { data: txs, error: txError } = await supabase
+      .from('publisher_balance_transactions')
+      .select('type, amount')
+      .eq('relatedPayoutId', payoutId);
+
+    if (txError) throw txError;
 
     let actualPayoutDeducted = 0;
     let actualFeeDeducted = 0;
-
-    if (txIds.length > 0) {
-      const { data: txs, error: txError } = await supabase
-        .from('publisher_balance_transactions')
-        .select('_id, amount')
-        .in('_id', txIds);
-
-      if (txError) throw txError;
-
-      for (const tx of txs || []) {
-        const abs = Math.abs(Number(tx.amount || 0));
-        if (tx._id === payout.feeTransactionId) {
-          actualFeeDeducted += abs;
-        } else if (tx._id === payout.payoutTransactionId) {
-          actualPayoutDeducted += abs;
-        }
-      }
+    let alreadyRefunded = 0;
+    for (const tx of txs || []) {
+      const amount = Number(tx.amount || 0);
+      if (tx.type === 'payout') actualPayoutDeducted += -amount;
+      else if (tx.type === 'fee') actualFeeDeducted += -amount;
+      else if (tx.type === 'refund') alreadyRefunded += amount;
     }
 
-    const ledgerTotal = actualPayoutDeducted + actualFeeDeducted;
-    // Fall back to row columns only when no ledger transactions were linked.
-    const totalToRefund = ledgerTotal > 0
-      ? ledgerTotal
-      : Number(payout.amount || 0) + Number(payout.payoutFee || 0);
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const totalToRefund = Math.max(round2(actualPayoutDeducted + actualFeeDeducted - alreadyRefunded), 0);
 
-    if (totalToRefund <= 0) {
-      return NextResponse.json(
-        { success: false, error: 'Refund amount could not be determined' },
-        { status: 422 }
-      );
-    }
-
-    await refundPayout(
-      payout.userId,
-      totalToRefund,
-      actualFeeDeducted || Number(payout.payoutFee || 0),
-      payoutId,
-      `Payout failed: ${reason}`,
-      {
-        failureReason: reason,
-        refundedTotal: totalToRefund,
-        refundedPayoutPortion: actualPayoutDeducted,
-        refundedFeePortion: actualFeeDeducted,
-        source: ledgerTotal > 0 ? 'ledger' : 'columns'
-      }
-    );
-
-    const { error: updateError } = await supabase
+    // Claim the payout first: only ONE request can move it from its current
+    // status to 'failed', so a double click or a retry can never refund twice.
+    const previousStatus = payout.status;
+    const { data: claimed, error: claimError } = await supabase
       .from('publisher_payouts')
       .update({
         status: 'failed',
@@ -138,17 +111,45 @@ export async function POST(request: NextRequest) {
         processedAt: new Date().toISOString(),
         gatewayReview: null
       })
-      .eq('_id', payoutId);
+      .eq('_id', payoutId)
+      .eq('status', previousStatus)
+      .select('_id');
 
-    if (updateError) {
-      // Refund already credited. Surface the error so an admin can reconcile.
-      console.error('Payout refunded but status update failed:', {
-        payoutId,
-        userId: payout.userId,
-        refundedTotal: totalToRefund,
-        error: updateError
-      });
-      throw updateError;
+    if (claimError) throw claimError;
+    if (!claimed || claimed.length === 0) {
+      return NextResponse.json(
+        { success: false, error: 'This payout was just updated by another request. Refresh and check its status.' },
+        { status: 409 }
+      );
+    }
+
+    if (totalToRefund > 0) {
+      try {
+        await refundPayout(
+          payout.userId,
+          totalToRefund,
+          actualFeeDeducted,
+          payoutId,
+          `Payout failed: ${reason}`,
+          {
+            failureReason: reason,
+            refundedTotal: totalToRefund,
+            refundedPayoutPortion: actualPayoutDeducted,
+            refundedFeePortion: actualFeeDeducted,
+            source: 'ledger'
+          }
+        );
+      } catch (refundError) {
+        // Nothing was returned to the publisher: put the payout back so the
+        // rejection can be retried.
+        console.error('Payout refund failed, restoring status:', { payoutId, previousStatus, refundError });
+        await supabase
+          .from('publisher_payouts')
+          .update({ status: previousStatus, processedAt: null })
+          .eq('_id', payoutId)
+          .eq('status', 'failed');
+        throw refundError;
+      }
     }
 
     if (payout.gatewayProvider) {

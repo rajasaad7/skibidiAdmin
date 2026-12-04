@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Wallet, TrendingUp, User, AlertCircle, RotateCcw, ShoppingCart, Plus, Trash2, Check, X, Pencil, Send, Loader2, CheckCircle2, ChevronDown } from 'lucide-react';
+import { Wallet, TrendingUp, User, AlertCircle, RotateCcw, ShoppingCart, Plus, Minus, Trash2, Check, X, Pencil, Send, Loader2, CheckCircle2, ChevronDown } from 'lucide-react';
 
 interface CreditLookupUser {
   _id: string;
@@ -24,6 +24,15 @@ const CREDIT_METHODS = [
   { value: 'bank_transfer', label: 'Bank transfer' },
   { value: 'paypal', label: 'PayPal (manual)' },
   { value: 'crypto', label: 'Crypto (manual)' },
+  { value: 'other', label: 'Other' },
+];
+
+// Refund Balance: how the wallet money was paid back to the buyer.
+const REFUND_METHODS = [
+  { value: 'bank_transfer', label: 'Bank transfer' },
+  { value: 'card', label: 'Card refund (Stripe)' },
+  { value: 'paypal', label: 'PayPal' },
+  { value: 'crypto', label: 'Crypto' },
   { value: 'other', label: 'Other' },
 ];
 
@@ -129,6 +138,8 @@ export default function BalancePage() {
 
   // Add-balance (manual credit) modal state
   const [creditModalOpen, setCreditModalOpen] = useState(false);
+  // 'credit' = Add Balance, 'refund' = Refund Balance (wallet money paid back outside the app)
+  const [creditMode, setCreditMode] = useState<'credit' | 'refund'>('credit');
   const [creditRequestId, setCreditRequestId] = useState('');
   const [creditUserInput, setCreditUserInput] = useState('');
   const [creditLookup, setCreditLookup] = useState<CreditLookupUser | null>(null);
@@ -142,7 +153,8 @@ export default function BalancePage() {
   const [creditError, setCreditError] = useState('');
   const [creditResult, setCreditResult] = useState<CreditResult | null>(null);
 
-  const openCreditModal = (prefillUser?: { email: string }) => {
+  const openCreditModal = (prefillUser?: { email: string }, mode: 'credit' | 'refund' = 'credit') => {
+    setCreditMode(mode);
     setCreditRequestId(newRequestId());
     setCreditUserInput(prefillUser?.email || '');
     setCreditLookup(null);
@@ -195,14 +207,16 @@ export default function BalancePage() {
     Number.isFinite(creditAmountNumber) &&
     creditAmountNumber > 0 &&
     Math.abs(Math.round(creditAmountNumber * 100) / 100 - creditAmountNumber) < 1e-9;
-  const canSubmitCredit = !!creditLookup && creditAmountValid && !creditSubmitting && !creditResult;
+  const isRefund = creditMode === 'refund';
+  const refundTooMuch = isRefund && !!creditLookup && creditAmountValid && creditAmountNumber > creditLookup.balance + 1e-9;
+  const canSubmitCredit = !!creditLookup && creditAmountValid && !refundTooMuch && !creditSubmitting && !creditResult;
 
   const submitCredit = async () => {
     if (!canSubmitCredit || !creditLookup) return;
     setCreditSubmitting(true);
     setCreditError('');
     try {
-      const response = await fetch('/api/balance/credit', {
+      const response = await fetch(isRefund ? '/api/balance/refund' : '/api/balance/credit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -219,11 +233,13 @@ export default function BalancePage() {
         setCreditResult(data);
         await fetchBuyers();
       } else {
-        setCreditError(data.error || 'Failed to add balance');
+        setCreditError(data.error || (isRefund ? 'Failed to refund balance' : 'Failed to add balance'));
       }
     } catch (error) {
       console.error('Error adding balance:', error);
-      setCreditError('Network error, the credit was NOT confirmed. Reopen the modal and retry.');
+      setCreditError(isRefund
+        ? 'Network error, the refund was NOT confirmed. Check the buyer balance before retrying.'
+        : 'Network error, the credit was NOT confirmed. Reopen the modal and retry.');
     } finally {
       setCreditSubmitting(false);
     }
@@ -505,8 +521,14 @@ export default function BalancePage() {
               className="w-full md:w-96 px-4 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
             />
             <button
+              onClick={() => openCreditModal(undefined, 'refund')}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 rounded-lg sm:ml-auto"
+            >
+              <Minus className="w-4 h-4" /> Refund Balance
+            </button>
+            <button
               onClick={() => openCreditModal()}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg sm:ml-auto"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
             >
               <Plus className="w-4 h-4" /> Add Balance
             </button>
@@ -582,6 +604,13 @@ export default function BalancePage() {
                             >
                               <Plus className="w-4 h-4" />
                             </button>
+                            <button
+                              onClick={() => openCreditModal({ email: buyer.email }, 'refund')}
+                              title="Refund balance: wallet money paid back to this buyer outside the app"
+                              className="p-1 text-gray-400 hover:text-rose-600 hover:bg-rose-50 rounded-md"
+                            >
+                              <Minus className="w-4 h-4" />
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -598,8 +627,12 @@ export default function BalancePage() {
               <div className="bg-white rounded-xl shadow-xl w-full max-w-md max-h-[92vh] overflow-y-auto">
                 <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200">
                   <div>
-                    <h3 className="text-lg font-semibold text-gray-900">Add Balance</h3>
-                    <p className="text-xs text-gray-500 mt-0.5">Credit a buyer&apos;s wallet for a payment made outside the app</p>
+                    <h3 className="text-lg font-semibold text-gray-900">{isRefund ? 'Refund Balance' : 'Add Balance'}</h3>
+                    <p className="text-xs text-gray-500 mt-0.5">
+                      {isRefund
+                        ? 'Record wallet money you paid back to the buyer outside the app. The amount leaves their wallet.'
+                        : 'Credit a buyer\'s wallet for a payment made outside the app'}
+                    </p>
                   </div>
                   <button
                     onClick={closeCreditModal}
@@ -616,10 +649,12 @@ export default function BalancePage() {
                       <CheckCircle2 className="w-5 h-5 text-green-600 mt-0.5 shrink-0" />
                       <div className="text-sm">
                         <p className="font-semibold text-green-800">
-                          {creditResult.alreadyApplied ? 'Already credited (no double charge)' : 'Balance added'}
+                          {isRefund
+                            ? (creditResult.alreadyApplied ? 'Already recorded (not deducted twice)' : 'Balance refunded')
+                            : (creditResult.alreadyApplied ? 'Already credited (no double charge)' : 'Balance added')}
                         </p>
                         <p className="text-green-700 mt-1">
-                          <span className="font-semibold">${creditResult.amount.toFixed(2)}</span> credited to{' '}
+                          <span className="font-semibold">${creditResult.amount.toFixed(2)}</span> {isRefund ? 'deducted from' : 'credited to'}{' '}
                           <span className="font-medium">{creditResult.user.fullName || creditResult.user.email}</span>
                           {creditResult.user.fullName ? ` (${creditResult.user.email})` : ''}
                         </p>
@@ -627,16 +662,18 @@ export default function BalancePage() {
                           Wallet: ${creditResult.balanceBefore.toFixed(2)} → ${creditResult.balanceAfter.toFixed(2)}
                         </p>
                         <p className="text-xs text-green-700/80 mt-2">
-                          The buyer sees this as a green &quot;Balance top-up&quot; row on their Balance page.
+                          {isRefund
+                            ? 'The buyer sees this as a withdrawal row on their Balance page.'
+                            : 'The buyer sees this as a green "Balance top-up" row on their Balance page.'}
                         </p>
                       </div>
                     </div>
                     <div className="flex items-center justify-end gap-3 mt-5">
                       <button
-                        onClick={() => openCreditModal()}
+                        onClick={() => openCreditModal(undefined, creditMode)}
                         className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 rounded-lg"
                       >
-                        Add another
+                        {isRefund ? 'Refund another' : 'Add another'}
                       </button>
                       <button
                         onClick={() => setCreditModalOpen(false)}
@@ -706,16 +743,19 @@ export default function BalancePage() {
                           {creditAmount && !creditAmountValid && (
                             <p className="text-xs text-red-600 mt-1">Enter a positive amount with up to 2 decimals.</p>
                           )}
+                          {refundTooMuch && creditLookup && (
+                            <p className="text-xs text-red-600 mt-1">More than the wallet holds (${creditLookup.balance.toFixed(2)}).</p>
+                          )}
                         </div>
                         <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1.5">Received via</label>
+                          <label className="block text-sm font-medium text-gray-700 mb-1.5">{isRefund ? 'Refunded via' : 'Received via'}</label>
                           <div className="relative">
                             <select
                               value={creditMethod}
                               onChange={(e) => setCreditMethod(e.target.value)}
                               className="appearance-none w-full pl-3 pr-9 py-2 text-sm border border-gray-300 rounded-lg bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none cursor-pointer"
                             >
-                              {CREDIT_METHODS.map((m) => (
+                              {(isRefund ? REFUND_METHODS : CREDIT_METHODS).map((m) => (
                                 <option key={m.value} value={m.value}>{m.label}</option>
                               ))}
                             </select>
@@ -747,16 +787,17 @@ export default function BalancePage() {
                           onChange={(e) => setCreditNote(e.target.value)}
                           rows={2}
                           maxLength={500}
-                          placeholder="e.g. Wire received 20 Aug, matched to invoice request"
+                          placeholder={isRefund ? 'e.g. Buyer asked for the unused balance back, refunded 4 Dec' : 'e.g. Wire received 20 Aug, matched to invoice request'}
                           className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 resize-none"
                         />
                       </div>
 
-                      {creditLookup && creditAmountValid && (
+                      {creditLookup && creditAmountValid && !refundTooMuch && (
                         <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
-                          You are about to credit <span className="font-semibold">${creditAmountNumber.toFixed(2)}</span> to{' '}
+                          You are about to {isRefund ? 'deduct' : 'credit'} <span className="font-semibold">${creditAmountNumber.toFixed(2)}</span> {isRefund ? 'from' : 'to'}{' '}
                           <span className="font-semibold">{creditLookup.email}</span>. New wallet balance will be{' '}
-                          <span className="font-semibold">${(creditLookup.balance + creditAmountNumber).toFixed(2)}</span>. This cannot be undone from here.
+                          <span className="font-semibold">${(creditLookup.balance + (isRefund ? -creditAmountNumber : creditAmountNumber)).toFixed(2)}</span>.
+                          {isRefund ? ' Send the money to the buyer first: this only records it.' : ''} This cannot be undone from here.
                         </div>
                       )}
 
@@ -778,7 +819,7 @@ export default function BalancePage() {
                         className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
                       >
                         {creditSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wallet className="w-4 h-4" />}
-                        {creditSubmitting ? 'Adding...' : 'Add Balance'}
+                        {creditSubmitting ? (isRefund ? 'Refunding...' : 'Adding...') : (isRefund ? 'Refund Balance' : 'Add Balance')}
                       </button>
                     </div>
                   </>
