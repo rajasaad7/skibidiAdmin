@@ -8,7 +8,7 @@ import { X, KeyRound, ChevronDown, ChevronLeft, ChevronRight, ShieldAlert, Shopp
 // filterable, paginated event log. Reads GET /api/users/api-access.
 
 type ApiKey = {
-  _id: string; name: string; keyPrefix: string; scopes: string[]; ipAllowlist: string[];
+  _id: string; name: string; keyPrefix: string; role?: string | null; source?: string | null; scopes: string[]; ipAllowlist: string[];
   dailySpendCapUsd: number | string; maxOrderUsd: number | string; expiresAt: string | null;
   createdAt: string; lastUsedAt: string | null; lastUsedIp: string | null; revokedAt: string | null; revokedBy: string | null;
   spend24h: number;
@@ -27,21 +27,37 @@ const EVENT_LABELS: Record<string, string> = {
   'auth.ip_rejected': 'Blocked: IP not in allowlist',
   'auth.scope_rejected': 'Blocked: missing scope',
   'auth.expired': 'Blocked: key expired',
+  'auth.role_rejected': 'Blocked: key used on the wrong side (buyer / publisher)',
+  'publisher.order_accepted': 'Publisher: order accepted',
+  'publisher.order_declined': 'Publisher: order declined',
+  'publisher.clarification_asked': 'Publisher: question sent to the buyer',
+  'publisher.delivery_submitted': 'Publisher: delivery submitted',
+  'publisher.listings_added': 'Publisher: listings added',
   'order.placed': 'Order placed',
   'order.cap_hit': 'Order blocked by spend cap',
   'admin.enabled': 'API access enabled (admin)',
   'admin.disabled': 'API access disabled (admin)',
+  'admin.blocked': 'API access blocked (admin)',
+  'admin.unblocked': 'API access block removed (admin)',
 };
 const EVENT_TONE: Record<string, string> = {
   'auth.ip_rejected': 'bg-red-100 text-red-800',
   'auth.scope_rejected': 'bg-red-100 text-red-800',
   'auth.expired': 'bg-orange-100 text-orange-800',
+  'auth.role_rejected': 'bg-red-100 text-red-800',
+  'publisher.order_accepted': 'bg-green-100 text-green-800',
+  'publisher.order_declined': 'bg-orange-100 text-orange-800',
+  'publisher.clarification_asked': 'bg-amber-100 text-amber-800',
+  'publisher.delivery_submitted': 'bg-green-100 text-green-800',
+  'publisher.listings_added': 'bg-blue-100 text-blue-800',
   'order.cap_hit': 'bg-orange-100 text-orange-800',
   'order.placed': 'bg-green-100 text-green-800',
   'key.created': 'bg-blue-100 text-blue-800',
   'key.revoked': 'bg-gray-200 text-gray-800',
   'admin.enabled': 'bg-blue-100 text-blue-800',
   'admin.disabled': 'bg-gray-200 text-gray-800',
+  'admin.blocked': 'bg-red-100 text-red-800',
+  'admin.unblocked': 'bg-green-100 text-green-800',
 };
 const ORDER_TONE: Record<string, string> = {
   completed: 'bg-green-100 text-green-800', paid: 'bg-blue-100 text-blue-800', accepted: 'bg-blue-100 text-blue-800',
@@ -74,7 +90,7 @@ function KeyStatus({ k }: { k: ApiKey }) {
   return <span className="inline-flex px-2 py-0.5 text-xs font-semibold rounded-md bg-green-100 text-green-800">Active</span>;
 }
 
-export default function PartnerApiDrawer({ userId, userName, open, onClose }: { userId: string; userName: string; open: boolean; onClose: () => void }) {
+export default function PartnerApiDrawer({ userId, userName, open, onClose, onChanged }: { userId: string; userName: string; open: boolean; onClose: () => void; onChanged?: () => void }) {
   const [tab, setTab] = useState<'overview' | 'keys' | 'orders' | 'events'>('overview');
   const [data, setData] = useState<Payload | null>(null);
   const [loading, setLoading] = useState(false);
@@ -82,6 +98,9 @@ export default function PartnerApiDrawer({ userId, userName, open, onClose }: { 
   const [eventType, setEventType] = useState('');
   const [eventPage, setEventPage] = useState(1);
   const [eventLimit, setEventLimit] = useState('25');
+  const [confirmKey, setConfirmKey] = useState<string | null>(null);
+  const [revokingKey, setRevokingKey] = useState<string | null>(null);
+  const [revokeError, setRevokeError] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -98,6 +117,30 @@ export default function PartnerApiDrawer({ userId, userName, open, onClose }: { 
       setLoading(false);
     }
   }, [userId, eventPage, eventLimit, eventKey, eventType]);
+
+  const revokeKey = async (keyId: string) => {
+    setRevokingKey(keyId);
+    setRevokeError('');
+    try {
+      const res = await fetch('/api/users/api-access', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, action: 'revokeKey', keyId }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        setRevokeError(json.error || 'Could not revoke this key.');
+        return;
+      }
+      setConfirmKey(null);
+      await load();
+      onChanged?.();
+    } catch {
+      setRevokeError('Could not revoke this key.');
+    } finally {
+      setRevokingKey(null);
+    }
+  };
 
   useEffect(() => { if (open) load(); }, [open, load]);
   useEffect(() => {
@@ -155,7 +198,7 @@ export default function PartnerApiDrawer({ userId, userName, open, onClose }: { 
             <div className="space-y-6">
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                 {[
-                  { label: 'Active keys', value: String(stats?.activeKeys ?? 0), icon: KeyRound },
+                  { label: 'Active keys', value: `${stats?.activeKeys ?? 0}${data.keys.some((k) => k.role === 'publisher' && !k.revokedAt) ? ` (${data.keys.filter((k) => k.role === 'publisher' && !k.revokedAt).length} publisher)` : ''}`, icon: KeyRound },
                   { label: 'API orders', value: String(stats?.apiOrders ?? 0), icon: ShoppingCart },
                   { label: 'Spend last 24h', value: money(stats?.spend24h), icon: Clock },
                   { label: 'Spend total', value: money(stats?.spendTotal), icon: Activity },
@@ -198,21 +241,47 @@ export default function PartnerApiDrawer({ userId, userName, open, onClose }: { 
                   <div key={k._id} className="rounded-xl border border-gray-200 p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                       <div>
-                        <div className="font-semibold text-gray-900">{k.name}</div>
+                        <div className="font-semibold text-gray-900 flex flex-wrap items-center gap-2">
+                          {k.name}
+                          <span className={`inline-flex px-2 py-0.5 text-xs font-semibold rounded-md ${k.role === 'publisher' ? 'bg-teal-100 text-teal-800' : 'bg-blue-100 text-blue-800'}`}>{k.role === 'publisher' ? 'Publisher key' : 'Buyer key'}</span>
+                          {k.source === 'connector' && <span className="inline-flex px-2 py-0.5 text-xs font-semibold rounded-md bg-sky-100 text-sky-700">AI assistant connection</span>}
+                        </div>
                         <div className="font-mono text-xs text-gray-500">{k.keyPrefix}...</div>
                       </div>
                       <KeyStatus k={k} />
                     </div>
                     <dl className="grid grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-2 text-xs">
                       <dt className="text-gray-500">Scopes</dt><dd className="md:col-span-2 font-mono text-gray-800">{(k.scopes || []).join(', ')}</dd>
-                      <dt className="text-gray-500">Caps</dt><dd className="md:col-span-2 text-gray-800">{money(k.maxOrderUsd)} per order, {money(k.dailySpendCapUsd)} per 24h</dd>
-                      <dt className="text-gray-500">Spend last 24h</dt><dd className="md:col-span-2 text-gray-800">{money(k.spend24h)}</dd>
+                      {k.role !== 'publisher' && (<>
+                        <dt className="text-gray-500">Caps</dt><dd className="md:col-span-2 text-gray-800">{money(k.maxOrderUsd)} per order, {money(k.dailySpendCapUsd)} per 24h</dd>
+                        <dt className="text-gray-500">Spend last 24h</dt><dd className="md:col-span-2 text-gray-800">{money(k.spend24h)}</dd>
+                      </>)}
                       <dt className="text-gray-500">IP allowlist</dt><dd className="md:col-span-2 text-gray-800">{k.ipAllowlist?.length ? k.ipAllowlist.join(', ') : <span className="text-amber-600">Any IP</span>}</dd>
                       <dt className="text-gray-500">Created</dt><dd className="md:col-span-2 text-gray-800">{fmt(k.createdAt)}</dd>
                       <dt className="text-gray-500">Expires</dt><dd className="md:col-span-2 text-gray-800">{k.expiresAt ? fmt(k.expiresAt) : 'Never'}</dd>
                       <dt className="text-gray-500">Last used</dt><dd className="md:col-span-2 text-gray-800">{fmt(k.lastUsedAt)}{k.lastUsedIp ? ` from ${k.lastUsedIp}` : ''}</dd>
                       {k.revokedAt && (<><dt className="text-gray-500">Revoked</dt><dd className="md:col-span-2 text-gray-800">{fmt(k.revokedAt)} by {k.revokedBy || 'unknown'}</dd></>)}
                     </dl>
+                    {!k.revokedAt && (
+                      <div className="mt-3 pt-3 border-t border-gray-100 flex flex-wrap items-center justify-end gap-2">
+                        {confirmKey === k._id ? (
+                          <>
+                            <span className="text-xs text-gray-600 mr-auto">
+                              {k.source === 'connector' ? 'Disconnect this assistant? Its access ends immediately.' : 'Revoke this key? Requests with it fail immediately.'}
+                            </span>
+                            <button onClick={() => { setConfirmKey(null); setRevokeError(''); }} disabled={revokingKey === k._id} className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 transition disabled:opacity-50">Cancel</button>
+                            <button onClick={() => revokeKey(k._id)} disabled={revokingKey === k._id} data-testid="confirm-revoke-key" className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-700 transition disabled:opacity-50">
+                              {revokingKey === k._id ? 'Revoking...' : k.source === 'connector' ? 'Yes, disconnect' : 'Yes, revoke'}
+                            </button>
+                          </>
+                        ) : (
+                          <button onClick={() => { setConfirmKey(k._id); setRevokeError(''); }} data-testid="revoke-key" className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-red-200 text-red-700 hover:bg-red-50 transition">
+                            {k.source === 'connector' ? 'Disconnect' : 'Revoke key'}
+                          </button>
+                        )}
+                        {confirmKey === k._id && revokeError && <p className="w-full text-xs text-red-600 text-right">{revokeError}</p>}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -275,6 +344,8 @@ export default function PartnerApiDrawer({ userId, userName, open, onClose }: { 
                         <div className="text-xs text-gray-500 mt-1 flex flex-wrap gap-x-3 gap-y-0.5">
                           {ev.detail?.orderNumber && <span>order {ev.detail.orderNumber}</span>}
                           {ev.detail?.scope && <span>scope {ev.detail.scope}</span>}
+                          {ev.detail?.via && <span>{ev.detail.via === 'connector' ? `via ${ev.detail.label || 'AI assistant'}` : 'via API key'}</span>}
+                          {ev.detail?.added != null && <span>{ev.detail.added} added</span>}
                           {ev.detail?.kind && <span>{ev.detail.kind === 'daily' ? '24h cap' : 'per-order cap'}</span>}
                           {ev.detail?.totalPrice != null && <span>{money(ev.detail.totalPrice)}</span>}
                           {ev.detail?.by && <span>by {ev.detail.by}</span>}

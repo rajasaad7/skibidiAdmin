@@ -26,6 +26,7 @@ export async function GET(request: NextRequest) {
         orderSource,
         apiSource:metadata->>apiSource,
         connectorClient:metadata->>connectorClient,
+        publisherApi:metadata->publisherApi,
         domainId,
         domains!domainId(domainName)
       `, { count: 'exact' })

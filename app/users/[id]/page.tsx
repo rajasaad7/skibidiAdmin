@@ -178,10 +178,13 @@ export default function UserDetailsPage() {
   const [unsuspendModal, setUnsuspendModal] = useState<{ open: boolean; userName: string } | null>(null);
   const [unsuspending, setUnsuspending] = useState(false);
   // Partner API access (per-user toggle, super_admin only)
-  const [apiAccess, setApiAccess] = useState<{ enabled: boolean; enterpriseAccess?: string | null; grantedAt: string | null; grantedBy: string | null; keys: any[]; events: any[]; stats?: any } | null>(null);
+  const [apiAccess, setApiAccess] = useState<{ enabled: boolean; blocked?: boolean; blockedAt?: string | null; blockedBy?: string | null; blockedReason?: string | null; enterpriseAccess?: string | null; grantedAt: string | null; grantedBy: string | null; keys: any[]; events: any[]; stats?: any } | null>(null);
   const [apiDrawerOpen, setApiDrawerOpen] = useState(false);
   const [apiAccessModal, setApiAccessModal] = useState<{ enable: boolean } | null>(null);
   const [apiAccessSaving, setApiAccessSaving] = useState(false);
+  const [apiBlockModal, setApiBlockModal] = useState<{ block: boolean } | null>(null);
+  const [apiBlockReason, setApiBlockReason] = useState('');
+  const [apiBlockError, setApiBlockError] = useState('');
 
   useEffect(() => {
     const fetchDetails = async () => {
@@ -206,7 +209,7 @@ export default function UserDetailsPage() {
       const response = await fetch(`/api/users/api-access?userId=${userId}`);
       const data = await response.json();
       if (data.success) {
-        setApiAccess({ enabled: data.enabled, grantedAt: data.grantedAt, grantedBy: data.grantedBy, keys: data.keys || [], events: data.events || [], stats: data.stats });
+        setApiAccess({ enabled: data.enabled, blocked: !!data.blocked, blockedAt: data.blockedAt, blockedBy: data.blockedBy, blockedReason: data.blockedReason, enterpriseAccess: data.enterpriseAccess, grantedAt: data.grantedAt, grantedBy: data.grantedBy, keys: data.keys || [], events: data.events || [], stats: data.stats });
       }
     } catch (error) {
       console.error('Error fetching API access:', error);
@@ -237,6 +240,36 @@ export default function UserDetailsPage() {
     } catch (error) {
       console.error('Error updating API access:', error);
       alert('Failed to update API access');
+    } finally {
+      setApiAccessSaving(false);
+    }
+  };
+
+  const handleApiBlock = async () => {
+    if (!apiBlockModal) return;
+    if (apiBlockModal.block && apiBlockReason.trim().length < 5) {
+      setApiBlockError('Write a short reason. The user sees it on their API tab.');
+      return;
+    }
+    setApiAccessSaving(true);
+    setApiBlockError('');
+    try {
+      const response = await fetch('/api/users/api-access', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(apiBlockModal.block ? { userId, action: 'block', reason: apiBlockReason.trim() } : { userId, action: 'unblock' }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.success) {
+        setApiBlockError(data.error || 'Could not update the block.');
+        return;
+      }
+      setApiBlockModal(null);
+      setApiBlockReason('');
+      await fetchApiAccess();
+    } catch (error) {
+      console.error('Error updating API block:', error);
+      setApiBlockError('Could not update the block.');
     } finally {
       setApiAccessSaving(false);
     }
@@ -576,6 +609,16 @@ export default function UserDetailsPage() {
               {apiAccess.enabled ? 'Disable API Access' : 'Enable API Access'}
             </button>
           )}
+          {apiAccess && (
+            <button
+              onClick={() => { setApiBlockError(''); setApiBlockReason(''); setApiBlockModal({ block: !apiAccess.blocked }); }}
+              data-testid="api-block-button"
+              className={`px-4 py-2 text-sm font-semibold rounded-lg transition flex items-center gap-2 ${apiAccess.blocked ? 'bg-green-600 text-white hover:bg-green-700' : 'bg-white text-red-700 border border-red-300 hover:bg-red-50'}`}
+            >
+              <Ban className="w-4 h-4" />
+              {apiAccess.blocked ? 'Remove API Block' : 'Block API Access'}
+            </button>
+          )}
           {!details.user.isSuspended ? (
             <button
               onClick={() => setSuspendModal({ open: true, userName: details.user.fullName })}
@@ -743,9 +786,13 @@ export default function UserDetailsPage() {
             <div className="flex items-center gap-3 flex-wrap">
               <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
                 <KeyRound className="w-5 h-5 text-blue-600" />
-                Partner API
+                Partner and Publisher API
               </h3>
-              {apiAccess.enabled ? (
+              {apiAccess.blocked ? (
+                <span className="inline-flex px-3 py-1 text-sm font-semibold rounded-full bg-red-100 text-red-800" title={apiAccess.blockedReason || undefined}>
+                  Blocked{apiAccess.blockedAt ? ` ${new Date(apiAccess.blockedAt).toLocaleDateString()}` : ''}{apiAccess.blockedBy ? ` by ${apiAccess.blockedBy}` : ''}
+                </span>
+              ) : apiAccess.enabled ? (
                 <span className="inline-flex px-3 py-1 text-sm font-semibold rounded-full bg-blue-100 text-blue-800">
                   Enabled{apiAccess.grantedAt ? ` ${new Date(apiAccess.grantedAt).toLocaleDateString()}` : ''}{apiAccess.grantedBy ? ` by ${apiAccess.grantedBy}` : ''}
                 </span>
@@ -781,7 +828,7 @@ export default function UserDetailsPage() {
         </div>
       )}
       {apiAccess && (
-        <PartnerApiDrawer userId={userId as string} userName={details.user.fullName} open={apiDrawerOpen} onClose={() => setApiDrawerOpen(false)} />
+        <PartnerApiDrawer userId={userId as string} userName={details.user.fullName} open={apiDrawerOpen} onClose={() => setApiDrawerOpen(false)} onChanged={fetchApiAccess} />
       )}
 
       {/* Enhanced Activity Overview */}
@@ -1898,6 +1945,63 @@ export default function UserDetailsPage() {
                 className="flex-1 px-4 py-2.5 bg-red-600 text-white rounded-lg hover:bg-red-700 transition font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {suspending ? 'Suspending...' : 'Suspend User'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* API block modal */}
+      {apiBlockModal && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-xl shadow-2xl max-w-md w-full p-6" data-testid="api-block-modal">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-xl font-bold text-gray-900 flex items-center gap-2">
+                <Ban className={`w-6 h-6 ${apiBlockModal.block ? 'text-red-600' : 'text-green-600'}`} />
+                {apiBlockModal.block ? 'Block API Access' : 'Remove API Block'}
+              </h3>
+              <button onClick={() => setApiBlockModal(null)} className="text-gray-400 hover:text-gray-600 transition" disabled={apiAccessSaving}>
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {apiBlockModal.block ? (
+              <div className="mb-4 space-y-3">
+                <p className="text-gray-700">
+                  Block all API and AI assistant access for <span className="font-bold">{details.user.fullName}</span>?
+                </p>
+                <ul className="text-sm text-red-700 list-disc pl-5 space-y-1">
+                  <li>Every key and assistant connection is revoked now, buyer and publisher.</li>
+                  <li>The user cannot create keys or connect an assistant, even on a paid plan, until you remove the block.</li>
+                  <li>The dashboard, orders and their plan are not affected.</li>
+                </ul>
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-1">Reason (shown to the user)</label>
+                  <textarea
+                    value={apiBlockReason}
+                    onChange={(e) => setApiBlockReason(e.target.value)}
+                    rows={3}
+                    maxLength={500}
+                    placeholder="e.g. Automated requests far above the documented limits."
+                    className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="mb-4 space-y-2">
+                <p className="text-gray-700">
+                  Remove the API block for <span className="font-bold">{details.user.fullName}</span>?
+                </p>
+                {apiAccess?.blockedReason && <p className="text-sm text-gray-600">Blocked for: {apiAccess.blockedReason}</p>}
+                <p className="text-sm text-gray-600">Access follows their plan again. Revoked keys stay revoked: the user creates new ones and reconnects assistants.</p>
+              </div>
+            )}
+            {apiBlockError && <p className="text-sm text-red-600 mb-3">{apiBlockError}</p>}
+            <div className="flex gap-3">
+              <button onClick={() => setApiBlockModal(null)} disabled={apiAccessSaving} className="flex-1 px-4 py-2.5 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 transition font-semibold disabled:opacity-50 disabled:cursor-not-allowed">
+                Cancel
+              </button>
+              <button onClick={handleApiBlock} disabled={apiAccessSaving} data-testid="api-block-confirm" className={`flex-1 px-4 py-2.5 text-white rounded-lg transition font-semibold disabled:opacity-50 disabled:cursor-not-allowed ${apiBlockModal.block ? 'bg-red-600 hover:bg-red-700' : 'bg-green-600 hover:bg-green-700'}`}>
+                {apiAccessSaving ? 'Saving...' : apiBlockModal.block ? 'Block API Access' : 'Remove API Block'}
               </button>
             </div>
           </div>

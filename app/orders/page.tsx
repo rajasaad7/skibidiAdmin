@@ -75,6 +75,8 @@ interface Order {
   // (Linkwatcher Connect), otherwise a partner API key. Read from metadata in the list query.
   apiSource?: string | null;
   connectorClient?: string | null;
+  // Set when the publisher last acted on the order through the publisher API or an AI assistant.
+  publisherApi?: { action?: string; via?: string; label?: string | null; at?: string } | null;
   // Relations
   domains?: {
     domainName: string;
@@ -930,6 +932,15 @@ export default function OrdersPage() {
                               </div>
                             </div>
                           </div>
+                        )}
+                        {order.publisherApi?.action && (
+                          <span
+                            title={`Publisher last acted through ${order.publisherApi.via === 'connector' ? `an AI assistant (${(order.publisherApi.label || '').trim() || 'unknown'})` : 'an API key'}: ${String(order.publisherApi.action).replace(/_/g, ' ')}${order.publisherApi.at ? ` on ${new Date(order.publisherApi.at).toLocaleString()}` : ''}`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-semibold rounded-full bg-teal-100 text-teal-700 cursor-help"
+                          >
+                            <Plug className="w-3 h-3" />
+                            Publisher API
+                          </span>
                         )}
                       </div>
                     </td>

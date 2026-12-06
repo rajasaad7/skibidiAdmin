@@ -10,6 +10,10 @@ import { sendTrueEmailer, formatApiAccessEnabledEmail } from '@/lib/email';
 //      keyId may be "__account__" for events without a key (admin enable/disable).
 // POST { userId, enabled } -> enable (stamps grantedAt/By, emails the user) or
 //      disable (also revokes every active key so stolen keys die with it).
+// Keys carry a role: 'buyer' (catalog + orders) or 'publisher' (received
+// orders + listings, see the app's /api/v1/publisher). Both kinds are listed
+// here and both are revoked by a disable. Publisher access itself comes from
+// Marketplace Pro / Enterprise or this switch.
 async function requireSuperAdmin() {
   const ok = await checkAuth();
   if (!ok) return false;
@@ -19,9 +23,11 @@ async function requireSuperAdmin() {
 
 const EVENT_TYPES = [
   'key.created', 'key.revoked',
-  'auth.ip_rejected', 'auth.scope_rejected', 'auth.expired',
+  'auth.ip_rejected', 'auth.scope_rejected', 'auth.expired', 'auth.role_rejected',
   'order.placed', 'order.cap_hit',
-  'admin.enabled', 'admin.disabled',
+  'publisher.order_accepted', 'publisher.order_declined', 'publisher.clarification_asked',
+  'publisher.delivery_submitted', 'publisher.listings_added',
+  'admin.enabled', 'admin.disabled', 'admin.blocked', 'admin.unblocked',
 ];
 
 export async function GET(request: NextRequest) {
@@ -64,9 +70,9 @@ export async function GET(request: NextRequest) {
       { count: apiOrdersCount },
       { data: resolvedPro },
     ] = await Promise.all([
-      supabase.from('users').select('_id, apiAccessEnabled, apiAccessGrantedAt, apiAccessGrantedBy').eq('_id', userId).maybeSingle(),
+      supabase.from('users').select('_id, apiAccessEnabled, apiAccessGrantedAt, apiAccessGrantedBy, apiAccessBlocked, apiAccessBlockedAt, apiAccessBlockedBy, apiAccessBlockedReason').eq('_id', userId).maybeSingle(),
       supabase.from('marketplace_api_keys')
-        .select('_id, name, keyPrefix, scopes, ipAllowlist, dailySpendCapUsd, maxOrderUsd, expiresAt, createdAt, lastUsedAt, lastUsedIp, revokedAt, revokedBy')
+        .select('_id, name, keyPrefix, role, source, scopes, ipAllowlist, dailySpendCapUsd, maxOrderUsd, expiresAt, createdAt, lastUsedAt, lastUsedIp, revokedAt, revokedBy')
         .eq('userId', userId).order('createdAt', { ascending: false }).limit(50),
       eventsQuery.order('createdAt', { ascending: false }).range(offset, offset + limit - 1),
       supabase.from('marketplace_orders')
@@ -114,6 +120,10 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       success: true,
       enabled: !!user.apiAccessEnabled,
+      blocked: !!user.apiAccessBlocked,
+      blockedAt: user.apiAccessBlockedAt || null,
+      blockedBy: user.apiAccessBlockedBy || null,
+      blockedReason: user.apiAccessBlockedReason || null,
       enterpriseAccess,
       grantedAt: user.apiAccessGrantedAt || null,
       grantedBy: user.apiAccessGrantedBy || null,
@@ -151,11 +161,96 @@ export async function POST(request: NextRequest) {
     const adminEmail = await getAdminEmail();
 
     const { data: user, error: userErr } = await supabase
-      .from('users').select('_id, email, fullName, isSuspended, apiAccessEnabled').eq('_id', userId).maybeSingle();
+      .from('users').select('_id, email, fullName, isSuspended, apiAccessEnabled, apiAccessBlocked').eq('_id', userId).maybeSingle();
     if (userErr) throw userErr;
     if (!user) return NextResponse.json({ error: 'User not found' }, { status: 404 });
 
+    const action = typeof body.action === 'string' ? body.action : '';
+
+    // Revoke ONE key or one AI assistant connection, leaving the rest alone.
+    if (action === 'revokeKey') {
+      const keyId = typeof body.keyId === 'string' ? body.keyId.trim() : '';
+      if (!/^[A-Za-z0-9_-]{1,80}$/.test(keyId)) {
+        return NextResponse.json({ error: 'keyId is required' }, { status: 400 });
+      }
+      const { data: key, error: keyErr } = await supabase
+        .from('marketplace_api_keys').select('_id, name, source, grantId, revokedAt').eq('_id', keyId).eq('userId', userId).maybeSingle();
+      if (keyErr) throw keyErr;
+      if (!key) return NextResponse.json({ error: 'Key not found for this user' }, { status: 404 });
+      if (key.revokedAt) return NextResponse.json({ success: true, alreadyRevoked: true });
+
+      if (key.source === 'connector' && key.grantId) {
+        // A connection is a grant plus its tokens plus this hidden key: end all three.
+        const { data: res, error: revErr } = await supabase.rpc('connect_revoke_grant', {
+          p_grant_id: key.grantId, p_user_id: userId, p_by: adminEmail, p_ip: null,
+        });
+        if (revErr) throw revErr;
+        if (res && res.ok === false) return NextResponse.json({ error: 'Connection not found' }, { status: 404 });
+      } else {
+        const { data: done, error: revErr } = await supabase
+          .from('marketplace_api_keys')
+          .update({ revokedAt: new Date().toISOString(), revokedBy: adminEmail })
+          .eq('_id', keyId).eq('userId', userId).is('revokedAt', null)
+          .select('_id');
+        if (revErr) throw revErr;
+        if ((done || []).length > 0) {
+          await supabase.rpc('api_log_event', {
+            p_key_id: keyId, p_user_id: userId, p_type: 'key.revoked', p_ip: null,
+            p_detail: { name: key.name, by: adminEmail, admin: true },
+          });
+        }
+      }
+      return NextResponse.json({ success: true, revokedKeyId: keyId });
+    }
+
+    // Block: overrides every source of access (plan, subscription, admin switch).
+    if (action === 'block') {
+      const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 500) : '';
+      if (reason.length < 5) {
+        return NextResponse.json({ error: 'A reason is required (it is shown to the user)' }, { status: 400 });
+      }
+      const { error: blkErr } = await supabase
+        .from('users')
+        .update({ apiAccessBlocked: true, apiAccessBlockedAt: new Date().toISOString(), apiAccessBlockedBy: adminEmail, apiAccessBlockedReason: reason })
+        .eq('_id', userId);
+      if (blkErr) throw blkErr;
+      const { data: grants, error: grErr } = await supabase
+        .from('oauth_grants').select('_id').eq('userId', userId).is('revokedAt', null);
+      if (grErr) throw grErr;
+      for (const g of grants || []) {
+        const { error: gErr } = await supabase.rpc('connect_revoke_grant', { p_grant_id: g._id, p_user_id: userId, p_by: adminEmail, p_ip: null });
+        if (gErr) throw gErr;
+      }
+      const { data: revoked, error: revErr } = await supabase
+        .from('marketplace_api_keys')
+        .update({ revokedAt: new Date().toISOString(), revokedBy: adminEmail })
+        .eq('userId', userId).is('revokedAt', null)
+        .select('_id');
+      if (revErr) throw revErr;
+      const revokedKeys = (revoked || []).length + (grants || []).length;
+      await supabase.rpc('api_log_event', {
+        p_key_id: null, p_user_id: userId, p_type: 'admin.blocked', p_ip: null,
+        p_detail: { by: adminEmail, reason, revokedKeys },
+      });
+      return NextResponse.json({ success: true, blocked: true, revokedKeys });
+    }
+
+    if (action === 'unblock') {
+      const { error: ubErr } = await supabase
+        .from('users')
+        .update({ apiAccessBlocked: false, apiAccessBlockedAt: null, apiAccessBlockedBy: null, apiAccessBlockedReason: null })
+        .eq('_id', userId);
+      if (ubErr) throw ubErr;
+      await supabase.rpc('api_log_event', {
+        p_key_id: null, p_user_id: userId, p_type: 'admin.unblocked', p_ip: null, p_detail: { by: adminEmail },
+      });
+      return NextResponse.json({ success: true, blocked: false });
+    }
+
     if (enabled) {
+      if (user.apiAccessBlocked) {
+        return NextResponse.json({ error: 'API access is blocked for this user. Remove the block first.' }, { status: 409 });
+      }
       if (user.isSuspended) {
         return NextResponse.json({ error: 'Cannot enable API access on a suspended account' }, { status: 409 });
       }
