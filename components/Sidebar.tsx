@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { LayoutDashboard, Globe, ShoppingCart, Users, DollarSign, LogOut, User, Activity, Menu, X, Zap, Bug, Mail, Shield, Flag, Wallet, BadgeCheck, TrendingUp, Crown, MessagesSquare } from 'lucide-react';
+import { LayoutDashboard, Globe, ShoppingCart, Users, DollarSign, LogOut, User, Activity, Menu, X, Zap, Bug, Mail, Shield, Flag, Wallet, BadgeCheck, TrendingUp, Crown, MessagesSquare, ShieldCheck } from 'lucide-react';
 import { useState, useEffect } from 'react';
 
 interface SidebarProps {
@@ -65,6 +65,7 @@ export default function Sidebar({ adminEmail = 'admin@linkwatcher.io', userRole 
     { href: '/marketplace-pro', icon: Crown, label: 'Paid Plans', roles: ['super_admin'] },
     { href: '/payouts', icon: DollarSign, label: 'Payouts', roles: ['super_admin'] },
     { href: '/kyc-check', icon: BadgeCheck, label: 'KYC Check', roles: ['super_admin'] },
+    { href: '/verified-publishers', icon: ShieldCheck, label: 'Verified Publishers', roles: ['super_admin'] },
     { href: '/balance', icon: Wallet, label: 'Balance', roles: ['super_admin'] },
     { href: '/indexer', icon: Zap, label: 'Indexer', roles: ['super_admin'] },
     { href: '/contacts', icon: Mail, label: 'Contact Submissions', roles: ['super_admin', 'colleague'] },

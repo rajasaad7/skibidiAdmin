@@ -79,6 +79,7 @@ interface UserDetails {
     email: string;
     isEmailVerified: boolean;
     isSuspended?: boolean;
+    verifiedPublisherAt?: string | null;
     googleId?: string;
     twitterId?: string;
     createdAt: string;
@@ -681,6 +682,15 @@ export default function UserDetailsPage() {
                 <span className="inline-flex px-3 py-1 text-sm font-semibold rounded-full bg-red-100 text-red-800">
                   Suspended
                 </span>
+              )}
+              {details.user.verifiedPublisherAt && (
+                <a
+                  href="/verified-publishers"
+                  className="inline-flex px-3 py-1 text-sm font-semibold rounded-full bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
+                  title="Holds a Verified Publisher security deposit"
+                >
+                  Verified Publisher
+                </a>
               )}
             </div>
             <div className="text-sm text-gray-500 mt-2">
