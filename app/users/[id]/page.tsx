@@ -807,7 +807,7 @@ export default function UserDetailsPage() {
                   Enabled{apiAccess.grantedAt ? ` ${new Date(apiAccess.grantedAt).toLocaleDateString()}` : ''}{apiAccess.grantedBy ? ` by ${apiAccess.grantedBy}` : ''}
                 </span>
               ) : apiAccess.enterpriseAccess ? (
-                <span className="inline-flex px-3 py-1 text-sm font-semibold rounded-full bg-blue-50 text-blue-800" title="The admin switch is off. This user has partner API access through Marketplace Enterprise.">
+                <span className="inline-flex px-3 py-1 text-sm font-semibold rounded-full bg-blue-50 text-blue-800" title="The admin switch is off. This user has partner and publisher API access through Marketplace Enterprise.">
                   Has access · {apiAccess.enterpriseAccess}
                 </span>
               ) : (

@@ -211,7 +211,7 @@ export function formatPlanGrantedEmail(data: {
       'Advanced analytics, reports and alerts',
       'Higher link, keyword and project limits',
       includesEnterprise
-        ? 'Marketplace Enterprise included at no extra cost: Conversations with publishers and partner API access'
+        ? 'Marketplace Enterprise included at no extra cost: Conversations with publishers and API access for buyers and publishers'
         : 'Marketplace Pro included at no extra cost',
     ],
     ctaLabel: 'Open your dashboard',
