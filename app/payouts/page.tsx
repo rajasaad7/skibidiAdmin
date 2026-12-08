@@ -82,6 +82,9 @@ interface KycTask {
   submittedDocNumber?: string | null;
   submittedDocExpiry?: string | null; // YYYY-MM-DD printed on the identity document
   submittedAddress?: string | null;
+  submittedHolderName?: string | null;
+  submittedHolderRelation?: string | null;
+  submittedNote?: string | null;
   submittedAt?: string | null;
   reviewNote?: string | null;
   completedAt?: string | null;
@@ -264,6 +267,10 @@ export default function PayoutsPage() {
         return 'Basic KYC';
       case 'proof_of_address':
         return 'Proof of Address';
+      case 'account_holder_id':
+        return 'Payout Account Holder ID';
+      case 'additional_documents':
+        return 'Additional Documents';
       default:
         return type
           ? type.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
@@ -843,6 +850,8 @@ export default function PayoutsPage() {
                     }
                     return tasks.map((task) => {
                       const kycFields: Field[] = [
+                        { label: 'Account Holder Name', key: 'submittedHolderName', value: task.submittedHolderName, copyable: true },
+                        { label: 'Relationship', key: 'submittedHolderRelation', value: task.submittedHolderRelation },
                         { label: 'Country', key: 'submittedCountry', value: task.submittedCountry },
                         { label: 'Document Type', key: 'submittedDocType', value: task.submittedDocType },
                         { label: 'Document Number', key: 'submittedDocNumber', value: task.submittedDocNumber, copyable: true },
@@ -854,6 +863,7 @@ export default function PayoutsPage() {
                             : null,
                         },
                         { label: 'Address', key: 'submittedAddress', value: task.submittedAddress, copyable: true },
+                        { label: 'Publisher Note', key: 'submittedNote', value: task.submittedNote },
                       ].filter((f) => f.value && String(f.value).trim() !== '');
 
                       return (

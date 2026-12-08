@@ -228,8 +228,20 @@ export function formatKycInitiatedEmail(data: {
   taskTitle: string;
   taskDescription: string;
   actionUrl?: string;
+  /** Reviewer's note, shown when an approved task is sent back to the publisher. */
+  reviewNote?: string;
+  /** True when a previously approved task was reopened. */
+  reopened?: boolean;
 }) {
-  const name = data.fullName?.trim() || 'there';
+  const name = escapeHtml(data.fullName?.trim() || 'there');
+  // Titles and notes can be typed by an admin: escape them and keep line breaks.
+  const safe = (v?: string | null) => escapeHtml(String(v || '')).replace(/\n/g, '<br/>');
+  const intro = data.reopened
+    ? 'Our compliance team reviewed your account again and needs you to submit the verification below once more. Your earlier approval for it no longer applies until the new submission is reviewed.'
+    : 'We need to verify some details on your Linkwatcher publisher account before your payouts can be processed. Please complete the verification task below.';
+  const noteBlock = data.reviewNote
+    ? `<div style="background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:14px 16px; margin:16px 0; font-size:14px; color:#92400e;"><strong>What we need from you</strong><br/>${safe(data.reviewNote)}</div>`
+    : '';
   const url = data.actionUrl || 'https://app.linkwatcher.io/marketplace/publisher/settings?tab=account-status';
   // Hosted PNG logo (email clients block SVG, so we use a raster URL).
   const logoUrl = LINKWATCHER_LOGO_URL;
@@ -270,18 +282,19 @@ export function formatKycInitiatedEmail(data: {
         </div>
         <div class="content">
           <p>Hi ${name},</p>
-          <p>We need to verify some details on your Linkwatcher publisher account before your payouts can be processed. Please complete the verification task below.</p>
+          <p>${intro}</p>
           <div class="task">
-            <div class="task-title">${data.taskTitle}</div>
-            <div class="task-desc">${data.taskDescription}</div>
+            <div class="task-title">${safe(data.taskTitle)}</div>
+            ${data.taskDescription ? `<div class="task-desc">${safe(data.taskDescription)}</div>` : ''}
           </div>
+          ${noteBlock}
           <div class="steps">
             To complete this, go to your <strong>Publisher Dashboard &rsaquo; Settings &rsaquo; Account Status</strong>.
           </div>
           <div class="cta"><a href="${url}" class="button" style="color: #ffffff !important; text-decoration: none;"><span style="color: #ffffff !important;">Complete Verification</span></a></div>
           <p class="footer">
             If you have any questions, just reply to this email and our team will help you out.<br/>
-            — The Linkwatcher Team
+            The Linkwatcher Team
           </p>
         </div>
       </div>

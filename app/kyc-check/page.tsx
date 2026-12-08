@@ -33,6 +33,9 @@ interface KycTask {
   submittedDocNumber: string | null;
   submittedDocExpiry: string | null; // YYYY-MM-DD printed on the identity document
   submittedAddress: string | null;
+  submittedHolderName: string | null; // account_holder_id
+  submittedHolderRelation: string | null; // account_holder_id
+  submittedNote: string | null; // additional_documents
   submittedAt: string | null;
   createdAt: string;
   reviewNote: string | null;
@@ -41,9 +44,15 @@ interface KycTask {
 }
 
 const TEMPLATES = [
-  { id: 'basic_kyc', label: 'Basic KYC (ID verification)' },
-  { id: 'proof_of_address', label: 'Proof of Address' },
+  { id: 'basic_kyc', label: 'Basic KYC (ID verification)', hint: "The publisher's own government ID. One per user: if it already exists, reopen it from the list." },
+  { id: 'proof_of_address', label: 'Proof of Address', hint: 'Utility bill, bank statement or government letter with their address.' },
+  { id: 'account_holder_id', label: 'Payout account holder ID', hint: 'The payout account is in another person\'s name: asks for that person\'s ID, full name and relationship.' },
+  { id: 'additional_documents', label: 'Additional documents', hint: 'Anything else. You write what is needed, the publisher uploads files and a note.' },
 ];
+
+// Task types that carry an identity document (number + expiry date).
+const ID_TASK_TYPES = ['basic_kyc', 'account_holder_id'];
+const templateLabel = (type: string) => TEMPLATES.find((t) => t.id === type)?.label || type.replace(/_/g, ' ');
 
 const STATUS_LABEL: Record<string, string> = {
   in_review: 'In Review',
@@ -109,6 +118,7 @@ export default function KycCheckPage() {
   const [createEmail, setCreateEmail] = useState('');
   const [createTemplate, setCreateTemplate] = useState('basic_kyc');
   const [createBusy, setCreateBusy] = useState(false);
+  const [createNote, setCreateNote] = useState('');
 
   const fetchTasks = async () => {
     setLoading(true);
@@ -138,7 +148,13 @@ export default function KycCheckPage() {
       });
       const data = await res.json();
       if (!data.success) throw new Error(data.error || 'Update failed');
-      toast.success(status === 'completed' ? 'KYC approved' : 'Sent back to publisher');
+      toast.success(
+        status === 'completed'
+          ? 'KYC approved'
+          : data.reopened
+            ? (data.emailSent ? 'Approval withdrawn. The publisher was emailed.' : 'Approval withdrawn. The email could not be sent, the task still shows in their dashboard.')
+            : 'Sent back to publisher'
+      );
       setSelected(null);
       setReviewNote('');
       fetchTasks();
@@ -159,12 +175,16 @@ export default function KycCheckPage() {
       toast.error('Enter the user email.');
       return;
     }
+    if (createTemplate === 'additional_documents' && !createNote.trim()) {
+      toast.error('Write what the publisher has to provide.');
+      return;
+    }
     try {
       setCreateBusy(true);
       const res = await fetch('/api/kyc-check/create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: createEmail.trim(), taskType: createTemplate }),
+        body: JSON.stringify({ email: createEmail.trim(), taskType: createTemplate, description: createNote.trim() || undefined }),
       });
       const data = await res.json();
       if (!data.success) throw new Error(data.error || 'Could not create task');
@@ -172,9 +192,11 @@ export default function KycCheckPage() {
       setCreating(false);
       setCreateEmail('');
       setCreateTemplate('basic_kyc');
-      fetchTasks();
+      setCreateNote('');
+      if (filter === 'active') fetchTasks();
+      else setFilter('active');
     } catch (e: any) {
-      toast.error(e.message || 'Could not create task');
+      toast.error(e.message || 'Could not create task', { duration: 9000 });
     } finally {
       setCreateBusy(false);
     }
@@ -291,11 +313,13 @@ export default function KycCheckPage() {
                       <div className="text-xs text-gray-500">{t.user?.email || t.userId}</div>
                     </td>
                     <td className="px-6 py-4 text-gray-700">
-                      {t.submittedDocType ? t.submittedDocType.replace(/_/g, ' ') : '--'}
+                      <div className="text-xs font-medium text-gray-500">{templateLabel(t.taskType)}</div>
+                      {t.submittedDocType ? <div className="capitalize">{t.submittedDocType.replace(/_/g, ' ')}</div> : null}
                       {t.submittedDocNumber && <div className="text-xs text-gray-500">{t.submittedDocNumber}</div>}
+                      {t.submittedHolderName && <div className="text-xs text-gray-500">Holder: {t.submittedHolderName}</div>}
                     </td>
                     <td className="px-6 py-4 text-sm">
-                      {t.taskType === 'proof_of_address' ? <span className="text-gray-400">--</span> : <ExpiryCell value={t.submittedDocExpiry} />}
+                      {ID_TASK_TYPES.includes(t.taskType) ? <ExpiryCell value={t.submittedDocExpiry} /> : <span className="text-gray-400">--</span>}
                     </td>
                     <td className="px-6 py-4 text-gray-700">{t.submittedCountry || '--'}</td>
                     <td className="px-6 py-4 text-gray-700">
@@ -342,7 +366,10 @@ export default function KycCheckPage() {
               <div className="text-sm">
                 <div className="text-gray-500">Task</div>
                 <div className="font-medium text-gray-900">{selected.title}</div>
-                <div className="text-xs text-gray-500 mt-0.5">{TEMPLATES.find((t) => t.id === selected.taskType)?.label || selected.taskType}</div>
+                <div className="text-xs text-gray-500 mt-0.5">{templateLabel(selected.taskType)}</div>
+                {selected.description && (
+                  <div className="text-xs text-gray-600 mt-2 whitespace-pre-line bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">{selected.description}</div>
+                )}
               </div>
 
               {/* Details grid (varies by template) */}
@@ -352,8 +379,16 @@ export default function KycCheckPage() {
                     <div><div className="text-gray-500">Country</div><div className="font-medium text-gray-900">{selected.submittedCountry || '--'}</div></div>
                     <div className="col-span-2"><div className="text-gray-500">Address</div><div className="font-medium text-gray-900 whitespace-pre-line">{selected.submittedAddress || '--'}</div></div>
                   </>
+                ) : selected.taskType === 'additional_documents' ? (
+                  <div className="col-span-2"><div className="text-gray-500">Publisher's note</div><div className="font-medium text-gray-900 whitespace-pre-line">{selected.submittedNote || '--'}</div></div>
                 ) : (
                   <>
+                    {selected.taskType === 'account_holder_id' && (
+                      <>
+                        <div><div className="text-gray-500">Account holder name</div><div className="font-medium text-gray-900">{selected.submittedHolderName || '--'}</div></div>
+                        <div><div className="text-gray-500">Relationship to publisher</div><div className="font-medium text-gray-900">{selected.submittedHolderRelation || '--'}</div></div>
+                      </>
+                    )}
                     <div><div className="text-gray-500">Country</div><div className="font-medium text-gray-900">{selected.submittedCountry || '--'}</div></div>
                     <div><div className="text-gray-500">Document type</div><div className="font-medium text-gray-900 capitalize">{selected.submittedDocType?.replace(/_/g, ' ') || '--'}</div></div>
                     <div><div className="text-gray-500">Document number</div><div className="font-medium text-gray-900">{selected.submittedDocNumber || '--'}</div></div>
@@ -384,12 +419,14 @@ export default function KycCheckPage() {
 
               {/* Review note */}
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Review note (optional)</label>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  {selected.status === 'completed' ? 'Reason for reopening (required, the publisher sees it)' : 'Review note (optional)'}
+                </label>
                 <textarea
                   value={reviewNote}
                   onChange={(e) => setReviewNote(e.target.value)}
-                  rows={2}
-                  placeholder="Add a note (shown to the publisher if you send it back)"
+                  rows={selected.status === 'completed' ? 3 : 2}
+                  placeholder={selected.status === 'completed' ? 'Say what is wrong and what they have to send this time' : 'Add a note (shown to the publisher if you send it back)'}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
@@ -413,6 +450,26 @@ export default function KycCheckPage() {
                   </button>
                 </div>
               )}
+
+              {/* Approved task: withdraw the approval and ask the publisher to submit again */}
+              {selected.status === 'completed' && (
+                <div className="rounded-lg border border-red-200 bg-red-50 p-4">
+                  <div className="text-sm font-semibold text-red-800">Reject this approved KYC</div>
+                  <p className="text-xs text-red-700 mt-1">
+                    The approval is withdrawn and the task goes back to the publisher as action needed, with your reason. Their earlier documents are kept and they are emailed. Automatic payouts stay blocked for them until you approve it again.
+                  </p>
+                  <button
+                    onClick={() => {
+                      if (!reviewNote.trim()) { toast.error('Write the reason first. The publisher sees it.'); return; }
+                      updateStatus(selected._id, 'active');
+                    }}
+                    disabled={saving}
+                    className="mt-3 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition font-medium text-sm disabled:opacity-50"
+                  >
+                    {saving ? 'Saving...' : 'Reject and send back to publisher'}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -421,7 +478,7 @@ export default function KycCheckPage() {
       {/* Initiate KYC modal */}
       {creating && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full shadow-xl">
+          <div className="bg-white rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto shadow-xl">
             <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200">
               <h3 className="text-lg font-semibold text-gray-900">Initiate KYC</h3>
               <button onClick={() => setCreating(false)} className="text-gray-400 hover:text-gray-600">
@@ -431,13 +488,19 @@ export default function KycCheckPage() {
             <div className="p-6 space-y-4">
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Template</label>
-                <select
-                  value={createTemplate}
-                  onChange={(e) => setCreateTemplate(e.target.value)}
-                  className="w-full h-11 px-3 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                >
-                  {TEMPLATES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
-                </select>
+                <div className="space-y-2">
+                  {TEMPLATES.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setCreateTemplate(t.id)}
+                      className={`w-full text-left px-3 py-2.5 rounded-lg border transition ${createTemplate === t.id ? 'border-blue-500 bg-blue-50 ring-1 ring-blue-200' : 'border-gray-200 hover:border-gray-300'}`}
+                    >
+                      <div className="text-sm font-medium text-gray-900">{t.label}</div>
+                      <div className="text-xs text-gray-500 mt-0.5">{t.hint}</div>
+                    </button>
+                  ))}
+                </div>
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">User email</label>
@@ -449,6 +512,20 @@ export default function KycCheckPage() {
                   className="w-full h-11 px-3 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
                 <p className="text-xs text-gray-500 mt-1">The user must already have an account.</p>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Instructions to the publisher {createTemplate === 'additional_documents' ? <span className="text-red-500">*</span> : <span className="text-gray-400 font-normal">(optional)</span>}
+                </label>
+                <textarea
+                  value={createNote}
+                  onChange={(e) => setCreateNote(e.target.value)}
+                  rows={3}
+                  maxLength={2000}
+                  placeholder={createTemplate === 'additional_documents' ? 'Which documents do you need and why' : 'Leave empty to use the standard text for this template'}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                <p className="text-xs text-gray-500 mt-1">Shown on the task in their dashboard and in the email.</p>
               </div>
               <div className="flex gap-3 pt-1">
                 <button
