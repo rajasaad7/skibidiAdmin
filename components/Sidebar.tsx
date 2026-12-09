@@ -15,7 +15,7 @@ export default function Sidebar({ adminEmail = 'admin@linkwatcher.io', userRole 
   const router = useRouter();
   const [isNavigating, setIsNavigating] = useState(false);
   const [isCollapsed, setIsCollapsed] = useState(false);
-  const [notifications, setNotifications] = useState({ newContacts: 0, newBugs: 0, pendingDomains: 0, updateRequests: 0, pendingPayouts: 0, pendingModerationRequests: 0, openConversationFlags: 0, lowSinbyteBalance: false });
+  const [notifications, setNotifications] = useState({ newContacts: 0, newBugs: 0, pendingDomains: 0, updateRequests: 0, pendingPayouts: 0, pendingModerationRequests: 0, openConversationFlags: 0, pendingKyc: 0, lowSinbyteBalance: false });
 
   useEffect(() => {
     setIsNavigating(false);
@@ -176,6 +176,11 @@ export default function Sidebar({ adminEmail = 'admin@linkwatcher.io', userRole 
                   {item.href === '/payouts' && notifications.pendingPayouts > 0 && (
                     <span className="inline-flex items-center justify-center px-2 py-0.5 text-xs font-bold text-white bg-orange-500 rounded-full">
                       {notifications.pendingPayouts}
+                    </span>
+                  )}
+                  {item.href === '/kyc-check' && notifications.pendingKyc > 0 && (
+                    <span className="inline-flex items-center justify-center px-2 py-0.5 text-xs font-bold text-white bg-orange-500 rounded-full" title="KYC submissions waiting for your review">
+                      {notifications.pendingKyc}
                     </span>
                   )}
                   {item.href === '/indexer' && notifications.lowSinbyteBalance && (

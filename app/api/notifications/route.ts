@@ -4,7 +4,7 @@ import { supabase } from '@/lib/supabase';
 export async function GET() {
   try {
     // Fetch all counts in parallel for better performance
-    const [contactsResult, bugsResult, statsResult, payoutsResult, processingPayoutsResult, moderationRequestsResult, sinbyteBalanceResult, conversationFlagsResult] = await Promise.all([
+    const [contactsResult, bugsResult, statsResult, payoutsResult, processingPayoutsResult, moderationRequestsResult, sinbyteBalanceResult, conversationFlagsResult, kycInReviewResult] = await Promise.all([
       // Get count of new contacts (status = 'new' or 'pending')
       supabase
         .from('contacts')
@@ -50,7 +50,13 @@ export async function GET() {
       supabase
         .from('marketplace_conversation_flags')
         .select('_id', { count: 'exact', head: true })
-        .eq('status', 'open')
+        .eq('status', 'open'),
+
+      // KYC submissions waiting for an admin decision
+      supabase
+        .from('publisher_kyc_tasks')
+        .select('_id', { count: 'exact', head: true })
+        .eq('status', 'in_review')
     ]);
 
     if (contactsResult.error) {
@@ -94,6 +100,7 @@ export async function GET() {
         pendingPayouts: (payoutsResult.count || 0) + (processingPayoutsResult.count || 0),
         pendingModerationRequests: moderationRequestsResult.count || 0,
         openConversationFlags: conversationFlagsResult.count || 0,
+        pendingKyc: kycInReviewResult.count || 0,
         lowSinbyteBalance,
       }
     });
