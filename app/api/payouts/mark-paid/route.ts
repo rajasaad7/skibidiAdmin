@@ -30,6 +30,15 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: `This payout is already ${payout.status}.` }, { status: 409 });
     }
 
+    // A crypto payout is sent by hand and cannot be reversed: the transaction
+    // hash is the only proof of payment, so it is required to complete one.
+    if (String(payout.paymentMethod || '').toLowerCase() === 'crypto' && !transactionId) {
+      return NextResponse.json(
+        { success: false, error: 'Enter the transaction hash of the USDT transfer to complete a crypto payout.' },
+        { status: 400 }
+      );
+    }
+
     const live = transferMayStillPay(payout);
     if (live && body?.confirmNoLiveTransfer !== true) {
       return NextResponse.json(

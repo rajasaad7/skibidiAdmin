@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import PartnerApiDrawer from '@/components/PartnerApiDrawer';
+import CryptoPayoutWalletCard from '@/components/CryptoPayoutWalletCard';
 import { ArrowLeft, User, Mail, Calendar, Link as LinkIcon, Target, Globe, ShoppingCart, DollarSign, CreditCard, Package, ExternalLink, Edit, Trash2, CheckCircle, XCircle, MessageCircle, Send, Ban, X, KeyRound } from 'lucide-react';
 
 interface LinkData {
@@ -840,6 +841,9 @@ export default function UserDetailsPage() {
       {apiAccess && (
         <PartnerApiDrawer userId={userId as string} userName={details.user.fullName} open={apiDrawerOpen} onClose={() => setApiDrawerOpen(false)} onChanged={fetchApiAccess} />
       )}
+
+      {/* Crypto (USDT) payout wallet: linked by a super admin only */}
+      <CryptoPayoutWalletCard userId={userId as string} userName={details.user.fullName} />
 
       {/* Enhanced Activity Overview */}
       <div className="bg-white rounded-xl shadow-sm p-6 mb-6 border border-gray-200">

@@ -40,6 +40,9 @@ interface PayoutMethod {
   accountType?: string | null;
   paypalEmail?: string | null;
   payoneerEmail?: string | null;
+  cryptoCurrency?: string | null;
+  cryptoNetwork?: string | null;
+  cryptoAddress?: string | null;
   [key: string]: any;
 }
 
@@ -255,6 +258,8 @@ export default function PayoutsPage() {
         return 'PayPal';
       case 'payoneer':
         return 'Payoneer';
+      case 'crypto':
+        return 'Crypto (USDT)';
       default:
         return type ? type.charAt(0).toUpperCase() + type.slice(1) : 'Unknown';
     }
@@ -292,12 +297,48 @@ export default function PayoutsPage() {
 
   type Field = { label: string; key: string; value: string | null | undefined; copyable?: boolean };
 
+  const CRYPTO_NETWORK_LABELS: Record<string, string> = {
+    TRC20: 'Tron (TRC20)',
+    BEP20: 'BNB Smart Chain (BEP20)',
+    ERC20: 'Ethereum (ERC20)',
+  };
+
+  // For a crypto payout: has the linked wallet been changed or removed (by an
+  // admin, on the user page) since this request was made? The request keeps
+  // its own copy.
+  const cryptoMethodChanged = (payout: Payout): string | null => {
+    if ((payout.paymentMethod || '').toLowerCase() !== 'crypto') return null;
+    const pd = payout.paymentDetails || {};
+    const m = payout.payoutMethod;
+    if (!m) return 'The payout method this request used no longer exists.';
+    if (m.status === 'archived') return 'This wallet was removed from the account after the request was made.';
+    if ((m.type || '').toLowerCase() !== 'crypto') return 'This payout method was changed to another type after the request was made.';
+    if (String(m.cryptoAddress || '').trim() !== String(pd.cryptoAddress || '').trim() || String(m.cryptoNetwork || '') !== String(pd.cryptoNetwork || '')) {
+      return 'The wallet address or network on this payout method was changed after the request was made.';
+    }
+    return null;
+  };
+
   // Build the list of fields to show for a payout, choosing only the ones
   // relevant to the method type and hiding empties. Prefers the linked
   // publisher_payout_methods row, falling back to the legacy paymentDetails blob.
   const getMethodFields = (payout: Payout): Field[] => {
     const m = payout.payoutMethod;
     const fields: Field[] = [];
+
+    // Crypto: a transfer cannot be reversed, so the wallet shown is ALWAYS the
+    // one saved on the payout request itself (paymentDetails), never the
+    // publisher's current payout method, which they can edit after requesting.
+    if ((payout.paymentMethod || '').toLowerCase() === 'crypto') {
+      const pd = payout.paymentDetails || {};
+      const network = String(pd.cryptoNetwork || '');
+      fields.push(
+        { label: 'Coin', key: 'cryptoCurrency', value: pd.cryptoCurrency || 'USDT' },
+        { label: 'Network', key: 'cryptoNetwork', value: CRYPTO_NETWORK_LABELS[network] || network },
+        { label: 'Wallet Address (as requested)', key: 'cryptoAddress', value: pd.cryptoAddress, copyable: true },
+      );
+      return fields.filter((f) => f.value && String(f.value).trim() !== '');
+    }
 
     if (m) {
       const type = (m.type || '').toLowerCase();
@@ -1102,6 +1143,24 @@ export default function PayoutsPage() {
                     </div>
                   </div>
                 </div>
+                {(detailsPayout.paymentMethod || '').toLowerCase() === 'crypto' && (
+                  <div className="mb-3 p-3 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-900 space-y-1">
+                    <p>
+                      Send{' '}
+                      <span className="font-semibold">
+                        {Number(detailsPayout.amountReceived ?? (detailsPayout.amount - Number(detailsPayout.payoutFee || 0))).toFixed(2)} USDT
+                      </span>{' '}
+                      on the network shown below, to the wallet address shown below. A crypto transfer cannot be reversed: check the
+                      network and the full address before sending, then complete the payout with the transaction hash.
+                    </p>
+                    {cryptoMethodChanged(detailsPayout) && (
+                      <p className="font-semibold text-red-700">
+                        {cryptoMethodChanged(detailsPayout)} The address below is the one saved with the request. Check the
+                        user page before paying.
+                      </p>
+                    )}
+                  </div>
+                )}
                 <div className="space-y-3">
                   {(() => {
                     const populated = getMethodFields(detailsPayout);
@@ -1175,7 +1234,7 @@ export default function PayoutsPage() {
                         type="text"
                         value={transactionId}
                         onChange={(e) => setTransactionId(e.target.value)}
-                        placeholder="Transaction ID (optional)"
+                        placeholder={(detailsPayout.paymentMethod || '').toLowerCase() === 'crypto' ? 'Transaction hash (required)' : 'Transaction ID (optional)'}
                         className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                       />
                       <textarea
@@ -1255,7 +1314,7 @@ export default function PayoutsPage() {
                         type="text"
                         value={transactionId}
                         onChange={(e) => setTransactionId(e.target.value)}
-                        placeholder="Transaction ID (optional)"
+                        placeholder={(detailsPayout.paymentMethod || '').toLowerCase() === 'crypto' ? 'Transaction hash (required)' : 'Transaction ID (optional)'}
                         className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                       />
                       <textarea
