@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   Crown, RefreshCw, Search, Plus, X, ShieldAlert, Ban, ScrollText,
-  RotateCw, ExternalLink, ChevronDown, TrendingUp, AlertTriangle,
+  RotateCw, ExternalLink, ChevronDown, TrendingUp, AlertTriangle, FlaskConical,
 } from 'lucide-react';
 import toast, { Toaster } from 'react-hot-toast';
 
@@ -59,6 +59,24 @@ interface PlanGrant {
   ownerEmail: string | null;
 }
 
+// Labs plan grants that still count (labs_subscriptions source 'admin'), served
+// by GET /api/labs-grants. A grant stops counting after its date by itself.
+interface LabsGrant {
+  id: string;
+  workspaceName: string | null;
+  ownerEmail: string | null;
+  planName: string;
+  until: string | null;
+  grantedAt: string | null;
+  grantedBy: string | null;
+}
+
+interface LabsPlanOption {
+  tier: string;
+  displayName: string;
+  priceMinor: number | null;
+}
+
 const STATUSES = ['active', 'past_due', 'cancelled', 'expired', 'revoked'];
 
 const STATUS_STYLES: Record<string, string> = {
@@ -111,7 +129,9 @@ export default function MarketplaceProPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
-  const [tab, setTab] = useState<'subscriptions' | 'abuse' | 'grants'>('subscriptions');
+  const [tab, setTab] = useState<'subscriptions' | 'abuse' | 'grants' | 'labs'>('subscriptions');
+  // Both grant tabs hide the subscription search and status filter.
+  const grantsView = tab === 'grants' || tab === 'labs';
 
   // Monitoring plan grants tab
   const [planGrants, setPlanGrants] = useState<PlanGrant[]>([]);
@@ -131,8 +151,32 @@ export default function MarketplaceProPage() {
     }
   };
 
+  // Labs plan grants tab (the plan list feeds the grant modal's picker too)
+  const [labsGrants, setLabsGrants] = useState<LabsGrant[]>([]);
+  const [labsGrantsLoading, setLabsGrantsLoading] = useState(false);
+  const [labsPlanOptions, setLabsPlanOptions] = useState<LabsPlanOption[]>([]);
+
+  const fetchLabsGrants = async () => {
+    setLabsGrantsLoading(true);
+    try {
+      const res = await fetch('/api/labs-grants');
+      const json = await res.json();
+      if (res.ok) {
+        setLabsGrants(json.grants || []);
+        if (Array.isArray(json.plans)) setLabsPlanOptions(json.plans);
+      } else {
+        toast.error(json.error || 'Failed to load Labs grants');
+      }
+    } catch {
+      toast.error('Failed to load Labs grants');
+    } finally {
+      setLabsGrantsLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (tab === 'grants') fetchPlanGrants();
+    if (tab === 'labs') fetchLabsGrants();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
 
@@ -188,6 +232,103 @@ export default function MarketplaceProPage() {
       toast.error('Plan grant failed');
     } finally {
       setPlanGranting(false);
+    }
+  };
+
+  // Labs plan grant modal: grants a Labs plan to the workspace the user owns
+  // via /api/labs-grants. A 409 with requiresConfirmation (the grant replaces an
+  // earlier one, or the workspace already has as much) turns the button into
+  // "Grant anyway", which resends with confirm: true.
+  const [showLabsGrant, setShowLabsGrant] = useState(false);
+  const [labsGrantForm, setLabsGrantForm] = useState({ userId: '', tier: '', until: '' });
+  const [labsGranting, setLabsGranting] = useState(false);
+  const [labsGrantWarning, setLabsGrantWarning] = useState<string | null>(null);
+
+  const closeLabsGrant = () => {
+    setShowLabsGrant(false);
+    setLabsGrantWarning(null);
+  };
+
+  const updateLabsGrantForm = (patch: Partial<typeof labsGrantForm>) => {
+    setLabsGrantForm((form) => ({ ...form, ...patch }));
+    setLabsGrantWarning(null);
+  };
+
+  const openLabsGrant = async () => {
+    setShowLabsGrant(true);
+    setLabsGrantWarning(null);
+    if (!labsPlanOptions.length) {
+      try {
+        const res = await fetch('/api/labs-grants');
+        const json = await res.json();
+        if (res.ok && Array.isArray(json.plans)) setLabsPlanOptions(json.plans);
+      } catch {
+        // The select shows a loading placeholder; submit will surface errors
+      }
+    }
+  };
+
+  const submitLabsGrant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLabsGranting(true);
+    try {
+      const res = await fetch('/api/labs-grants', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...labsGrantForm, confirm: Boolean(labsGrantWarning) }),
+      });
+      const json = await res.json();
+      if (res.ok) {
+        const who = json.userEmail ? `Labs ${json.planName} granted to ${json.userEmail}` : 'Labs plan granted';
+        toast.success(json.emailSent ? `${who} · notification email sent` : `${who} · email NOT sent`);
+        closeLabsGrant();
+        setLabsGrantForm({ userId: '', tier: '', until: '' });
+        setTab('labs');
+        fetchLabsGrants();
+      } else if (res.status === 409 && json.requiresConfirmation) {
+        setLabsGrantWarning(json.warning || 'Please confirm this grant.');
+      } else {
+        toast.error(json.error || 'Labs grant failed');
+      }
+    } catch {
+      toast.error('Labs grant failed');
+    } finally {
+      setLabsGranting(false);
+    }
+  };
+
+  // End a Labs grant early: the first click arms the row's button, a second
+  // click within a few seconds ends the grant.
+  const [armedLabsGrant, setArmedLabsGrant] = useState<string | null>(null);
+  const [endingLabsGrant, setEndingLabsGrant] = useState(false);
+
+  useEffect(() => {
+    if (!armedLabsGrant || endingLabsGrant) return;
+    const timer = setTimeout(() => setArmedLabsGrant(null), 4000);
+    return () => clearTimeout(timer);
+  }, [armedLabsGrant, endingLabsGrant]);
+
+  const endLabsGrant = async (id: string) => {
+    if (armedLabsGrant !== id) {
+      setArmedLabsGrant(id);
+      return;
+    }
+    setEndingLabsGrant(true);
+    try {
+      const res = await fetch('/api/labs-grants', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) toast.success('Labs grant ended');
+      else toast.error(json.error || 'Could not end the grant');
+      fetchLabsGrants();
+    } catch {
+      toast.error('Could not end the grant');
+    } finally {
+      setEndingLabsGrant(false);
+      setArmedLabsGrant(null);
     }
   };
 
@@ -352,21 +493,27 @@ export default function MarketplaceProPage() {
             <Crown className="w-6 h-6 text-amber-500" /> Paid Plans
           </h1>
           <p className="text-sm text-gray-500 mt-1">
-            Marketplace Pro subscriptions and monitoring plan grants: grant, revoke, Dodo resyncs and unlock abuse signals.
+            Marketplace Pro subscriptions, monitoring plan grants and Labs plan grants: grant, revoke, Dodo resyncs and unlock abuse signals.
           </p>
         </div>
         <div className="flex gap-2">
           <button
-            onClick={() => (tab === 'grants' ? fetchPlanGrants() : fetchSubscriptions())}
+            onClick={() => (tab === 'grants' ? fetchPlanGrants() : tab === 'labs' ? fetchLabsGrants() : fetchSubscriptions())}
             className="flex items-center gap-1.5 px-3 py-2 text-sm text-gray-600 border border-gray-200 rounded-lg hover:bg-gray-50"
           >
-            <RefreshCw className={`w-4 h-4 ${loading || grantsLoading ? 'animate-spin' : ''}`} /> Refresh
+            <RefreshCw className={`w-4 h-4 ${loading || grantsLoading || labsGrantsLoading ? 'animate-spin' : ''}`} /> Refresh
           </button>
           <button
             onClick={openPlanGrant}
             className="flex items-center gap-1.5 px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700"
           >
             <TrendingUp className="w-4 h-4" /> Grant Plan
+          </button>
+          <button
+            onClick={openLabsGrant}
+            className="flex items-center gap-1.5 px-4 py-2 text-sm bg-teal-600 text-white rounded-lg hover:bg-teal-700"
+          >
+            <FlaskConical className="w-4 h-4" /> Grant Labs
           </button>
           <button
             onClick={() => setShowGrant(true)}
@@ -424,9 +571,17 @@ export default function MarketplaceProPage() {
           >
             <TrendingUp className="w-4 h-4" /> Plan Grants
           </button>
+          <button
+            onClick={() => setTab('labs')}
+            className={`px-4 py-1.5 text-sm rounded-md transition flex items-center gap-1.5 ${
+              tab === 'labs' ? 'bg-white shadow-sm text-gray-900 font-medium' : 'text-gray-500 hover:text-gray-700'
+            }`}
+          >
+            <FlaskConical className="w-4 h-4" /> Labs Grants
+          </button>
         </div>
 
-        {tab !== 'grants' && (
+        {!grantsView && (
         <form onSubmit={submitSearch} className="flex items-center gap-2 flex-1 min-w-[260px]">
           <div className="relative flex-1 max-w-sm">
             <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -443,7 +598,7 @@ export default function MarketplaceProPage() {
         </form>
         )}
 
-        {tab !== 'grants' && (
+        {!grantsView && (
         <div className="relative">
           <select
             value={statusFilter}
@@ -473,7 +628,62 @@ export default function MarketplaceProPage() {
       )}
 
       {/* Table */}
-      {tab === 'grants' ? (
+      {tab === 'labs' ? (
+        <div className="bg-white rounded-2xl border border-gray-100 overflow-hidden">
+          {labsGrantsLoading && labsGrants.length === 0 ? (
+            <div className="px-6 py-12 text-center text-sm text-gray-400">Loading...</div>
+          ) : labsGrants.length === 0 ? (
+            <div className="px-6 py-12 text-center text-sm text-gray-400">
+              No active Labs plan grants. A grant stops counting after its date and drops off this list.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-xs text-gray-500 border-b border-gray-100">
+                    <th className="px-5 py-3 font-medium">User</th>
+                    <th className="px-5 py-3 font-medium">Labs Plan</th>
+                    <th className="px-5 py-3 font-medium">Until</th>
+                    <th className="px-5 py-3 font-medium">Granted By</th>
+                    <th className="px-5 py-3 font-medium text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {labsGrants.map((g) => {
+                    const armed = armedLabsGrant === g.id;
+                    return (
+                      <tr key={g.id} className="border-b border-gray-50 hover:bg-gray-50/50">
+                        <td className="px-5 py-3">
+                          <div className="font-medium text-gray-900">{g.ownerEmail || 'Unknown user'}</div>
+                          <div className="text-xs text-gray-500">{g.workspaceName || 'Workspace'}</div>
+                        </td>
+                        <td className="px-5 py-3 font-medium text-gray-900">{g.planName}</td>
+                        <td className="px-5 py-3 text-gray-500 text-xs">{g.until ? fmt(g.until) : 'No end date'}</td>
+                        <td className="px-5 py-3 text-gray-500 text-xs">
+                          <div>{g.grantedBy || 'N/A'}</div>
+                          <div className="text-gray-400">{fmt(g.grantedAt)}</div>
+                        </td>
+                        <td className="px-5 py-3 text-right">
+                          <button
+                            onClick={() => endLabsGrant(g.id)}
+                            disabled={endingLabsGrant}
+                            className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg border transition disabled:opacity-60 ${
+                              armed ? 'bg-red-600 border-red-600 text-white hover:bg-red-700' : 'border-red-200 text-red-600 hover:bg-red-50'
+                            }`}
+                          >
+                            <Ban className="w-3.5 h-3.5" />
+                            {armed ? (endingLabsGrant ? 'Ending...' : 'Click again to end') : 'End grant'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : tab === 'grants' ? (
         <div className="bg-white rounded-2xl border border-gray-100 overflow-hidden">
           {grantsLoading && planGrants.length === 0 ? (
             <div className="px-6 py-12 text-center text-sm text-gray-400">Loading...</div>
@@ -772,6 +982,86 @@ export default function MarketplaceProPage() {
                 className="w-full bg-blue-600 text-white py-2.5 rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-60"
               >
                 {planGranting ? 'Granting...' : 'Grant Plan'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Labs plan grant modal */}
+      {showLabsGrant && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={closeLabsGrant}>
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-5">
+              <h2 className="text-lg font-semibold text-gray-900 flex items-center gap-2">
+                <FlaskConical className="w-5 h-5 text-teal-600" /> Grant Labs Plan
+              </h2>
+              <button onClick={closeLabsGrant} className="text-gray-400 hover:text-gray-600">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={submitLabsGrant} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1.5">User email or ID</label>
+                <input
+                  value={labsGrantForm.userId}
+                  onChange={(e) => updateLabsGrantForm({ userId: e.target.value })}
+                  required
+                  className="w-full px-3.5 py-2.5 text-sm border border-gray-200 rounded-lg focus:ring-2 focus:ring-teal-500 outline-none"
+                  placeholder="user@example.com or users._id"
+                />
+              </div>
+              <div className="flex gap-3">
+                <div className="flex-1">
+                  <label className="block text-xs font-medium text-gray-700 mb-1.5">Labs plan</label>
+                  <div className="relative">
+                    <select
+                      value={labsGrantForm.tier}
+                      onChange={(e) => updateLabsGrantForm({ tier: e.target.value })}
+                      required
+                      className="appearance-none w-full pl-3.5 pr-9 py-2.5 text-sm border border-gray-200 rounded-lg focus:ring-2 focus:ring-teal-500 outline-none bg-white cursor-pointer"
+                    >
+                      <option value="" disabled>{labsPlanOptions.length ? 'Choose a plan' : 'Loading plans...'}</option>
+                      {labsPlanOptions.map((p) => (
+                        <option key={p.tier} value={p.tier}>
+                          {p.displayName}{p.priceMinor ? ` · $${p.priceMinor / 100}/mo` : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="w-4 h-4 text-gray-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                </div>
+                <div className="flex-1">
+                  <label className="block text-xs font-medium text-gray-700 mb-1.5">Until</label>
+                  <input
+                    type="date"
+                    value={labsGrantForm.until}
+                    onChange={(e) => updateLabsGrantForm({ until: e.target.value })}
+                    required
+                    className="w-full px-3.5 py-2.5 text-sm border border-gray-200 rounded-lg focus:ring-2 focus:ring-teal-500 outline-none"
+                  />
+                </div>
+              </div>
+              <p className="text-[11px] text-gray-400">
+                The workspace the user owns gets this Labs plan through the chosen day (UTC), then goes back to the
+                Labs plan it has on its own. A new grant replaces an earlier grant of that workspace. The user gets a
+                notification email, and a workspace that pays for Labs cannot be granted over.
+              </p>
+
+              {labsGrantWarning && (
+                <div className="flex gap-2 items-start bg-amber-50 border border-amber-200 rounded-lg px-3 py-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <p className="text-xs text-amber-800">{labsGrantWarning}</p>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={labsGranting}
+                className="w-full bg-teal-600 text-white py-2.5 rounded-lg text-sm font-medium hover:bg-teal-700 disabled:opacity-60"
+              >
+                {labsGranting ? 'Granting...' : labsGrantWarning ? 'Grant anyway' : 'Grant Labs Plan'}
               </button>
             </form>
           </div>

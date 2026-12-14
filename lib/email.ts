@@ -219,6 +219,43 @@ export function formatPlanGrantedEmail(data: {
   });
 }
 
+// Admin-granted Labs plan notification: same shell, with the tagline and footer
+// of the Labs emails the app sends. The features come from the plan's own
+// limits (labs_plans.limits), so the email always matches the plan cards.
+export function formatLabsPlanGrantedEmail(data: {
+  fullName?: string | null;
+  planName: string;
+  untilText: string;
+  limits?: Record<string, unknown> | null;
+}) {
+  const limits = data.limits || {};
+  const n = (value: unknown) => Number(value).toLocaleString('en-US');
+  const features: string[] = [];
+  if (Number(limits.sites) > 0) features.push(`${n(limits.sites)} sites`);
+  if (Number(limits.pagesPerAudit) > 0) features.push(`Up to ${n(limits.pagesPerAudit)} pages per audit`);
+  if (Number(limits.pagesPerMonth) > 0) features.push(`${n(limits.pagesPerMonth)} pages a month`);
+  if (limits.schedule === 'weekly') features.push('Weekly automatic re-crawl of every site');
+  if (limits.exports) features.push('CSV exports');
+  if (Number(limits.priority) > 1) features.push('Audits start ahead of the free queue');
+  features.push('Every check, the site map, Google index checks and AI readiness');
+  return buildLwGrantEmailShell({
+    tagline: 'Site Audits, On-page SEO &amp; AI Readiness',
+    footerLabel: 'Linkwatcher Labs',
+    footerUrl: 'https://labs.linkwatcher.io',
+    footerUrlLabel: 'labs.linkwatcher.io',
+    badge: 'Labs Plan Granted',
+    badgeColor: '#16a34a',
+    greeting: `Hi ${escapeHtml(data.fullName?.trim() || 'there')},`,
+    bodyLines: [
+      `Good news: our team has granted your workspace the <strong>Labs ${escapeHtml(data.planName)}</strong> plan, active through <strong>${escapeHtml(data.untilText)}</strong>.`,
+      'Until then you have everything the plan includes:',
+    ],
+    features,
+    ctaLabel: 'Open Linkwatcher Labs',
+    url: 'https://labs.linkwatcher.io',
+  });
+}
+
 /**
  * KYC-initiated notification sent to the publisher when an admin starts a
  * KYC/verification task for them. Sent from support@linkwatcher.io.
