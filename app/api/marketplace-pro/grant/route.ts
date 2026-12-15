@@ -141,6 +141,7 @@ export async function POST(request: NextRequest) {
     if (user.email) {
       const untilText = untilDate.toLocaleDateString('en-US', { dateStyle: 'long', timeZone: 'UTC' });
       const emailRes = await sendTrueEmailer({
+        kind: 'marketplace.billing',
         to: [{ email: user.email, ...(user.fullName ? { name: user.fullName } : {}) }],
         subject: 'You have been granted Marketplace Pro',
         htmlContent: formatProGrantedEmail({ fullName: user.fullName, untilText }),

@@ -154,6 +154,7 @@ export async function POST(request: NextRequest) {
 
             if (user?.email) {
               await sendTrueEmailer({
+                kind: 'marketplace.money',
                 to: [{ email: user.email, ...(user.fullName ? { name: user.fullName } : {}) }],
                 subject: `Dispute opened on order #${existingOrder.orderNumber}`,
                 htmlContent: formatOrderDisputeEmail({
@@ -235,6 +236,7 @@ export async function POST(request: NextRequest) {
 
             if (user?.email) {
               await sendTrueEmailer({
+                kind: 'marketplace.money',
                 to: [{ email: user.email, ...(user.fullName ? { name: user.fullName } : {}) }],
                 subject:
                   resolution === 'completed'

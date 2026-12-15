@@ -268,6 +268,7 @@ export async function POST(request: NextRequest) {
       if (user.email) {
         try {
           await sendTrueEmailer({
+            kind: 'account.security',
             to: [{ email: user.email, name: user.fullName || undefined }],
             subject: 'Partner API access is enabled on your LinkWatcher account',
             senderName: 'LinkWatcher Marketplace',

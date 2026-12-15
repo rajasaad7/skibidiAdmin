@@ -225,6 +225,7 @@ export async function POST(request: NextRequest) {
     let emailSent = false;
     if (user.email) {
       const emailRes = await sendTrueEmailer({
+        kind: 'labs.billing',
         to: [{ email: user.email, ...(user.fullName ? { name: user.fullName } : {}) }],
         subject: `You have been granted the Labs ${plan.displayName} plan`,
         htmlContent: formatLabsPlanGrantedEmail({
@@ -233,9 +234,9 @@ export async function POST(request: NextRequest) {
           untilText: day(untilDate.toISOString()),
           limits: plan.limits,
         }),
-        // Same verified sender address as the other plan grant emails.
+        // Labs emails come from no-reply@; marketplace@ is for Marketplace emails only.
         senderName: 'Linkwatcher Labs',
-        senderEmail: 'marketplace@linkwatcher.io',
+        senderEmail: 'no-reply@linkwatcher.io',
       }).catch((e) => {
         console.error('Labs grant email failed:', e);
         return { success: false as const };

@@ -134,6 +134,7 @@ export async function POST(request: NextRequest) {
             .single();
           if (!user?.email) continue;
           await sendTrueEmailer({
+            kind: 'marketplace.money',
             to: [{ email: user.email, ...(user.fullName ? { name: user.fullName } : {}) }],
             subject:
               recipient.role === 'buyer' && refundAmount > 0

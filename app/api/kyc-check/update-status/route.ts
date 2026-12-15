@@ -69,6 +69,7 @@ export async function POST(request: NextRequest) {
           .single();
         if (user?.email) {
           const sent: any = await sendTrueEmailer({
+            kind: 'account.status',
             to: [{ email: user.email, name: user.fullName || undefined }],
             subject: 'Action required: your Linkwatcher verification needs to be submitted again',
             senderName: 'Linkwatcher Compliance',

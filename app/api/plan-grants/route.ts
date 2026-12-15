@@ -212,6 +212,7 @@ export async function POST(request: NextRequest) {
     if (user.email) {
       const untilText = untilDate.toLocaleDateString('en-US', { dateStyle: 'long', timeZone: 'UTC' });
       const emailRes = await sendTrueEmailer({
+        kind: 'monitoring.billing',
         to: [{ email: user.email, ...(user.fullName ? { name: user.fullName } : {}) }],
         subject: `You have been granted the ${plan.displayName} plan`,
         htmlContent: formatPlanGrantedEmail({
@@ -219,10 +220,10 @@ export async function POST(request: NextRequest) {
           planName: plan.displayName,
           untilText,
         }),
-        // Monitoring-product email: plain Linkwatcher sender name. The address
-        // stays marketplace@ (verified sender that reliably lands in the inbox).
+        // Monitoring-product email: plain Linkwatcher sender name, from
+        // no-reply@; marketplace@ is for Marketplace emails only.
         senderName: 'Linkwatcher',
-        senderEmail: 'marketplace@linkwatcher.io',
+        senderEmail: 'no-reply@linkwatcher.io',
       }).catch((e) => {
         console.error('Plan granted email failed:', e);
         return { success: false as const };

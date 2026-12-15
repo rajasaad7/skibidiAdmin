@@ -101,6 +101,7 @@ export async function POST(request: NextRequest) {
     // Best-effort: a mail failure must not fail the KYC creation.
     try {
       await sendTrueEmailer({
+        kind: 'account.status',
         to: [{ email: user.email, name: user.fullName || undefined }],
         subject: 'Action required: verify your Linkwatcher account',
         senderName: 'Linkwatcher Compliance',

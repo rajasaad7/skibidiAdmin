@@ -36,6 +36,7 @@ export async function POST(request: NextRequest) {
     if (data?.email) {
       try {
         await sendTrueEmailer({
+          kind: 'account.status',
           to: [{ email: data.email, name: data.fullName || undefined }],
           subject: 'Your Linkwatcher account has been reactivated',
           senderName: 'Linkwatcher Compliance',
