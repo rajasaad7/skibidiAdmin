@@ -506,3 +506,89 @@ export function formatApiAccessEnabledEmail(data: { fullName?: string | null }) 
     ],
   });
 }
+
+const money = (n: number) => `${n < 0 ? '-' : ''}$${Math.abs(n).toFixed(2)}`;
+
+/**
+ * Earnings recovered (publisher ledger 'recovery'): the work of a delivered
+ * order stopped standing (link removed, post deleted, ...) and Linkwatcher took
+ * the earnings back. Sent from the publisher ledger route.
+ */
+export function formatEarningsRecoveredEmail(data: {
+  fullName?: string | null;
+  amount: number;
+  orderNumber?: string | null;
+  domainName?: string | null;
+  reasonLabel?: string | null;
+  publicNote?: string | null;
+  balanceAfter: number;
+  suspended?: boolean;
+  activityUrl: string;
+}) {
+  const owed = data.balanceAfter < 0 ? -data.balanceAfter : 0;
+  const intro = data.orderNumber
+    ? `We recovered <strong>${esc(money(data.amount))}</strong> of the earnings from your ${orderPhrase(data.orderNumber, data.domainName)} because the delivered work no longer meets the order terms${data.reasonLabel ? `: ${esc(data.reasonLabel.toLowerCase())}` : ''}.`
+    : `We recovered <strong>${esc(money(data.amount))}</strong> from your publisher balance.`;
+  const balanceLine = owed > 0
+    ? `<strong>Your balance is now ${esc(money(data.balanceAfter))}</strong>, so you owe Linkwatcher <strong>${esc(money(owed))}</strong>. Earnings from your next completed orders pay this off first, and payouts are paused until your balance is above zero. To settle it now, reply to this email and we will send you a payment link.`
+    : `Your publisher balance is now <strong>${esc(money(data.balanceAfter))}</strong>.`;
+  return renderEmail({
+    badge: 'Earnings recovered',
+    tone: 'red',
+    title: `We recovered ${money(data.amount)} of your earnings.`,
+    name: data.fullName,
+    paragraphs: [
+      intro,
+      balanceLine,
+      data.suspended
+        ? '<strong>Your account is suspended</strong> until the amount you owe is paid. Contact support@linkwatcher.io to settle it and reactivate your account.'
+        : '',
+      'If you restore the link or believe this is a mistake, reply to this email with the details and our team will review it.',
+    ].filter(Boolean),
+    details: [
+      data.orderNumber ? ['Order', `#${esc(data.orderNumber)}`] : null,
+      data.domainName ? ['Site', esc(data.domainName)] : null,
+      ['Amount recovered', esc(money(data.amount))],
+      data.reasonLabel ? ['Reason', esc(data.reasonLabel)] : null,
+      data.publicNote ? ['Note from our team', safe(data.publicNote)] : null,
+      ['Balance now', esc(money(data.balanceAfter))],
+    ],
+    button: { label: 'View account activity', url: data.activityUrl },
+  });
+}
+
+/**
+ * Repayment received (publisher ledger 'repayment'): the publisher paid back
+ * money they owed, outside the platform. Sent only when the admin asks for it.
+ */
+export function formatRepaymentReceivedEmail(data: {
+  fullName?: string | null;
+  amount: number;
+  methodLabel: string;
+  reference?: string | null;
+  balanceAfter: number;
+  unsuspended?: boolean;
+  activityUrl: string;
+}) {
+  const owed = data.balanceAfter < 0 ? -data.balanceAfter : 0;
+  return renderEmail({
+    badge: 'Payment received',
+    tone: 'green',
+    title: `We received your payment of ${money(data.amount)}.`,
+    name: data.fullName,
+    paragraphs: [
+      `Thank you. We received <strong>${esc(money(data.amount))}</strong> by ${esc(data.methodLabel)} and added it to your publisher balance.`,
+      owed > 0
+        ? `Your balance is now <strong>${esc(money(data.balanceAfter))}</strong>: you still owe <strong>${esc(money(owed))}</strong>. Earnings from new orders pay it off first.`
+        : `Your publisher balance is now <strong>${esc(money(data.balanceAfter))}</strong> and nothing is owed.`,
+      data.unsuspended ? '<strong>Your account is active again.</strong> Marketplace orders, offers and payouts work as before.' : '',
+    ].filter(Boolean),
+    details: [
+      ['Amount', esc(money(data.amount))],
+      ['Paid by', esc(data.methodLabel)],
+      data.reference ? ['Reference', esc(data.reference)] : null,
+      ['Balance now', esc(money(data.balanceAfter))],
+    ],
+    button: { label: 'View account activity', url: data.activityUrl },
+  });
+}

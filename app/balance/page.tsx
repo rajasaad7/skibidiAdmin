@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Wallet, TrendingUp, User, AlertCircle, RotateCcw, ShoppingCart, Plus, Minus, Trash2, Check, X, Pencil, Send, Loader2, CheckCircle2, ChevronDown } from 'lucide-react';
+import { Wallet, TrendingUp, User, AlertCircle, RotateCcw, ShoppingCart, Plus, Minus, Trash2, Check, X, Pencil, Send, Loader2, CheckCircle2, ChevronDown, Scale, HandCoins, MinusCircle } from 'lucide-react';
+import PublisherLedgerDrawer, { type LedgerAction } from '@/components/PublisherLedgerDrawer';
 
 interface CreditLookupUser {
   _id: string;
@@ -81,6 +82,16 @@ interface PublisherEarnings {
   openRequestAmount: number;
 }
 
+interface OwingPublisher {
+  userId: string;
+  email: string;
+  fullName: string | null;
+  isSuspended: boolean;
+  balance: number;
+  owed: number;
+  updatedAt: string | null;
+}
+
 interface AccountBalanceRow {
   _id: string;
   platform: string;
@@ -115,6 +126,14 @@ export default function BalancePage() {
   // Publishers state
   const [publishers, setPublishers] = useState<PublisherEarnings[]>([]);
   const [publishersLoading, setPublishersLoading] = useState(true);
+
+  // Publisher ledger: publishers who owe Linkwatcher, and the drawer for one publisher.
+  const [owing, setOwing] = useState<OwingPublisher[]>([]);
+  const [owingTotal, setOwingTotal] = useState(0);
+  const [owingLoaded, setOwingLoaded] = useState(false);
+  const [ledgerInput, setLedgerInput] = useState('');
+  const [ledgerQuery, setLedgerQuery] = useState<string | null>(null);
+  const [ledgerAction, setLedgerAction] = useState<LedgerAction | null>(null);
 
   // Surplus state
   const [surplusSummary, setSurplusSummary] = useState<SurplusSummary>({
@@ -276,6 +295,27 @@ export default function BalancePage() {
     }
   };
 
+  const fetchOwing = async () => {
+    try {
+      const response = await fetch('/api/balance/publisher-ledger?owing=1');
+      const data = await response.json();
+      if (data.success) {
+        setOwing(data.publishers || []);
+        setOwingTotal(Number(data.totalOwed) || 0);
+      }
+    } catch (error) {
+      console.error('Error fetching publishers who owe Linkwatcher:', error);
+    } finally {
+      setOwingLoaded(true);
+    }
+  };
+
+  const openLedger = (query: string, action: LedgerAction | null = null) => {
+    if (!query.trim()) return;
+    setLedgerAction(action);
+    setLedgerQuery(query.trim());
+  };
+
   const fetchSurplus = async () => {
     setSurplusLoading(true);
     try {
@@ -367,6 +407,7 @@ export default function BalancePage() {
       fetchBuyers();
     } else if (tab === 'publishers') {
       fetchPublishers();
+      fetchOwing();
     } else {
       fetchSurplus();
     }
@@ -893,8 +934,8 @@ export default function BalancePage() {
             </div>
           </div>
 
-          {/* Search */}
-          <div className="mb-6">
+          {/* Search + publisher ledger */}
+          <div className="mb-6 flex flex-col lg:flex-row lg:items-center gap-3">
             <input
               type="text"
               value={search}
@@ -902,7 +943,96 @@ export default function BalancePage() {
               placeholder="Search by name or email..."
               className="w-full md:w-96 px-4 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
             />
+            <form
+              className="flex flex-col sm:flex-row gap-2 lg:ml-auto"
+              onSubmit={(e) => {
+                e.preventDefault();
+                openLedger(ledgerInput);
+              }}
+            >
+              <input
+                type="text"
+                value={ledgerInput}
+                onChange={(e) => setLedgerInput(e.target.value)}
+                placeholder="Publisher email or user id"
+                className="w-full sm:w-72 px-4 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+              />
+              <button
+                type="submit"
+                disabled={!ledgerInput.trim()}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 rounded-lg disabled:opacity-50"
+              >
+                <Scale className="w-4 h-4" /> Open ledger
+              </button>
+              <button
+                type="button"
+                disabled={!ledgerInput.trim()}
+                onClick={() => openLedger(ledgerInput, 'recovery')}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium text-red-700 bg-white border border-red-300 hover:bg-red-50 rounded-lg disabled:opacity-50"
+              >
+                <MinusCircle className="w-4 h-4" /> Recover earnings
+              </button>
+              <button
+                type="button"
+                disabled={!ledgerInput.trim()}
+                onClick={() => openLedger(ledgerInput, 'repayment')}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
+              >
+                <HandCoins className="w-4 h-4" /> Record repayment
+              </button>
+            </form>
           </div>
+
+          {/* Publishers who owe Linkwatcher (negative balance) */}
+          {owingLoaded && owing.length > 0 && (
+            <div className="bg-white rounded-xl shadow-sm border border-red-200 overflow-hidden mb-6">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-4 border-b border-red-100 bg-red-50/60">
+                <div>
+                  <h2 className="text-sm font-semibold text-gray-900">Publishers who owe Linkwatcher ({owing.length})</h2>
+                  <p className="text-xs text-gray-500">Balance below zero after a dispute hold, a recovery or a correction. New earnings pay it off first; payouts stay closed until it is above zero.</p>
+                </div>
+                <span className="text-lg font-bold text-red-600">${owingTotal.toFixed(2)}</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full">
+                  <tbody className="divide-y divide-gray-100">
+                    {owing.map((p) => (
+                      <tr key={p.userId} className="hover:bg-gray-50">
+                        <td className="px-6 py-3">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-medium text-gray-900">{p.fullName || 'Unknown'}</span>
+                            {p.isSuspended && (
+                              <span className="inline-flex px-2 py-0.5 text-[11px] font-semibold rounded-full bg-red-100 text-red-800">Suspended</span>
+                            )}
+                          </div>
+                          <span className="text-sm text-gray-500">{p.email}</span>
+                        </td>
+                        <td className="px-6 py-3 text-right whitespace-nowrap">
+                          <span className="font-semibold text-red-600">Owes ${p.owed.toFixed(2)}</span>
+                        </td>
+                        <td className="px-6 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              onClick={() => openLedger(p.userId, 'repayment')}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
+                            >
+                              <HandCoins className="w-3.5 h-3.5" /> Record repayment
+                            </button>
+                            <button
+                              onClick={() => openLedger(p.userId)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 rounded-md"
+                            >
+                              <Scale className="w-3.5 h-3.5" /> Ledger
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {/* Publishers Balance Table */}
           <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
@@ -967,9 +1097,18 @@ export default function BalancePage() {
                           )}
                         </td>
                         <td className="px-6 py-4 text-right">
-                          <span className="font-bold text-gray-900">
-                            ${(publisher.pendingPayout + publisher.pendingEarnings + publisher.openRequestAmount).toFixed(2)}
-                          </span>
+                          <div className="inline-flex items-center gap-2">
+                            <span className="font-bold text-gray-900">
+                              ${(publisher.pendingPayout + publisher.pendingEarnings + publisher.openRequestAmount).toFixed(2)}
+                            </span>
+                            <button
+                              onClick={() => openLedger(publisher._id)}
+                              title="Publisher ledger: statement, repayments and recoveries"
+                              className="p-1 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded-md"
+                            >
+                              <Scale className="w-4 h-4" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -1247,6 +1386,22 @@ export default function BalancePage() {
             </div>
           )}
         </>
+      )}
+
+      {ledgerQuery && (
+        <PublisherLedgerDrawer
+          key={`${ledgerQuery}-${ledgerAction || 'view'}`}
+          query={ledgerQuery}
+          initialAction={ledgerAction}
+          onClose={() => {
+            setLedgerQuery(null);
+            setLedgerAction(null);
+          }}
+          onChanged={() => {
+            fetchPublishers();
+            fetchOwing();
+          }}
+        />
       )}
     </div>
   );
