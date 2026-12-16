@@ -478,7 +478,7 @@ export async function POST(request: NextRequest) {
           notification: {
             type: 'earnings_recovered',
             title: 'Earnings recovered',
-            message: `${usd(recovered)} was recovered from your balance${result.orderNumber ? ` for order #${result.orderNumber}` : ''}: ${reason === 'other' ? publicNote : reasonLabel}. Your publisher balance is now ${usd(balanceAfter)}.`,
+            message: `${usd(recovered)} was recovered from your balance${result.orderNumber ? ` for order #${result.orderNumber}` : ''}: ${reason === 'other' ? publicNote : reasonLabel}. Your publisher balance is now ${usd(balanceAfter)}.${balanceAfter < 0 ? ' Contact support@linkwatcher.io for an invoice to settle it (PayPal, Stripe or crypto).' : ''}`,
             data: { amount: recovered, orderNumber: result.orderNumber || null },
           },
           subject: result.orderNumber

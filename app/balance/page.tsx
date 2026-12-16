@@ -989,7 +989,7 @@ export default function BalancePage() {
               <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-4 border-b border-red-100 bg-red-50/60">
                 <div>
                   <h2 className="text-sm font-semibold text-gray-900">Publishers who owe Linkwatcher ({owing.length})</h2>
-                  <p className="text-xs text-gray-500">Balance below zero after a dispute hold, a recovery or a correction. New earnings pay it off first; payouts stay closed until it is above zero.</p>
+                  <p className="text-xs text-gray-500">Balance below zero after a dispute hold, a recovery or a correction. They settle it by an invoice from support (PayPal, Stripe or crypto), recorded here as a repayment; payouts stay closed until it is above zero.</p>
                 </div>
                 <span className="text-lg font-bold text-red-600">${owingTotal.toFixed(2)}</span>
               </div>

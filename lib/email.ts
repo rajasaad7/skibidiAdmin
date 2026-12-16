@@ -530,7 +530,7 @@ export function formatEarningsRecoveredEmail(data: {
     ? `We recovered <strong>${esc(money(data.amount))}</strong> of the earnings from your ${orderPhrase(data.orderNumber, data.domainName)} because the delivered work no longer meets the order terms${data.reasonLabel ? `: ${esc(data.reasonLabel.toLowerCase())}` : ''}.`
     : `We recovered <strong>${esc(money(data.amount))}</strong> from your publisher balance.`;
   const balanceLine = owed > 0
-    ? `<strong>Your balance is now ${esc(money(data.balanceAfter))}</strong>, so you owe Linkwatcher <strong>${esc(money(owed))}</strong>. Earnings from your next completed orders pay this off first, and payouts are paused until your balance is above zero. To settle it now, reply to this email and we will send you a payment link.`
+    ? `<strong>Your balance is now ${esc(money(data.balanceAfter))}</strong>, so you owe Linkwatcher <strong>${esc(money(owed))}</strong>. Payouts are paused until this is paid. To settle it, contact <strong>support@linkwatcher.io</strong> and ask for an invoice: you can pay it by PayPal, Stripe (card) or crypto.`
     : `Your publisher balance is now <strong>${esc(money(data.balanceAfter))}</strong>.`;
   return renderEmail({
     badge: 'Earnings recovered',
@@ -541,7 +541,7 @@ export function formatEarningsRecoveredEmail(data: {
       intro,
       balanceLine,
       data.suspended
-        ? '<strong>Your account is suspended</strong> until the amount you owe is paid. Contact support@linkwatcher.io to settle it and reactivate your account.'
+        ? '<strong>Your account is suspended</strong> until the amount you owe is paid. Once your invoice is paid, we reactivate your account.'
         : '',
       'If you restore the link or believe this is a mistake, reply to this email with the details and our team will review it.',
     ].filter(Boolean),
@@ -579,7 +579,7 @@ export function formatRepaymentReceivedEmail(data: {
     paragraphs: [
       `Thank you. We received <strong>${esc(money(data.amount))}</strong> by ${esc(data.methodLabel)} and added it to your publisher balance.`,
       owed > 0
-        ? `Your balance is now <strong>${esc(money(data.balanceAfter))}</strong>: you still owe <strong>${esc(money(owed))}</strong>. Earnings from new orders pay it off first.`
+        ? `Your balance is now <strong>${esc(money(data.balanceAfter))}</strong>: you still owe <strong>${esc(money(owed))}</strong>. Contact <strong>support@linkwatcher.io</strong> for an invoice for the rest: you can pay it by PayPal, Stripe (card) or crypto.`
         : `Your publisher balance is now <strong>${esc(money(data.balanceAfter))}</strong> and nothing is owed.`,
       data.unsuspended ? '<strong>Your account is active again.</strong> Marketplace orders, offers and payouts work as before.' : '',
     ].filter(Boolean),

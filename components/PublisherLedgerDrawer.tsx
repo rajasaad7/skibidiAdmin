@@ -638,7 +638,7 @@ function RecoveryForm({
                   checked={suspend}
                   onChange={setSuspend}
                   label="Suspend the account until the amount is repaid"
-                  hint="Leave this off to let new earnings pay it off while they keep selling."
+                  hint="Leave this off to keep the account active while they pay the invoice. Payouts stay closed until the balance is above zero."
                 />
               )}
               {suspend && willBeNegative && !user.isSuspended && (
