@@ -78,6 +78,7 @@ type OrderPreview = {
   completedAt: string | null;
   publishedUrl: string | null;
   recoverable: number;
+  heldForDispute?: number;
 };
 
 export type LedgerAction = 'repayment' | 'recovery';
@@ -464,7 +465,9 @@ function RecoveryForm({
   const typedOrder = orderNumber.trim().length > 0;
   const orderReady = order !== null && order.orderNumber === orderNumber.trim().toUpperCase();
   const tooMuch = orderReady && value !== null && value > (order as OrderPreview).recoverable + 1e-9;
-  const after = value !== null ? Math.round((summary.balance - value) * 100) / 100 : null;
+  // On a disputed order the hold already left the balance: that part moves nothing now.
+  const fromHold = orderReady && value !== null ? Math.min(value, (order as OrderPreview).heldForDispute || 0) : 0;
+  const after = value !== null ? Math.round((summary.balance - value + fromHold) * 100) / 100 : null;
   const orderOk = isOther ? !typedOrder || (orderReady && (order as OrderPreview).recoverable > 0) : orderReady && (order as OrderPreview).recoverable > 0;
   const canSubmit = !busy && value !== null && !tooMuch && orderOk && (!isOther || publicNote.trim().length > 0);
   const willBeNegative = after !== null && after < 0;
@@ -491,6 +494,9 @@ function RecoveryForm({
       setResult([
         r.alreadyApplied ? 'Already recorded (not taken twice)' : 'Earnings recovered',
         `${usd(Number(r.amount))} taken from ${user.email}${r.orderNumber ? ` for order ${r.orderNumber}` : ''}. Balance ${usd(Number(r.balanceBefore))} → ${usd(Number(r.balanceAfter))}.`,
+        Number(r.fromDisputeHold) > 0
+          ? `${usd(Number(r.fromDisputeHold))} of it was already held for the dispute, so it is now a recovery instead of a hold. The order is still disputed and the buyer was not refunded.`
+          : '',
         r.suspended ? 'The account is suspended until the amount is repaid.' : '',
         notify ? (data.emailed ? 'The publisher was emailed.' : 'The email was not sent (turned off by the publisher or a mail error).') : 'No email was sent.',
         'The publisher sees the entry in Account activity and gets a bell notification.',
@@ -570,8 +576,15 @@ function RecoveryForm({
                       <ExternalLink className="w-3 h-3 shrink-0" /> {order.publishedUrl}
                     </a>
                   )}
+                  {(order.heldForDispute || 0) > 0 && (
+                    <p className="text-amber-700">
+                      {usd(order.heldForDispute || 0)} is already off their balance as a dispute hold. Recovering it turns the hold into a
+                      recovery: nothing is taken twice, the buyer is not refunded and the order stays disputed. Settling the dispute later
+                      will not give the recovered amount back.
+                    </p>
+                  )}
                   {order.recoverable <= 0 && (
-                    <p className="text-red-600">Nothing left to recover: the earnings were never credited, are held for a dispute, or were already recovered.</p>
+                    <p className="text-red-600">Nothing left to recover: the earnings were never credited or were already recovered.</p>
                   )}
                 </div>
               )}

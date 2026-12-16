@@ -70,13 +70,14 @@ function ledgerError(error: { message?: string; details?: string | null }) {
     order_not_found: [404, 'No order with that number.'],
     order_not_publisher: [409, 'That order belongs to another publisher.'],
     order_featured: [409, 'Featured listing orders carry no earnings to recover.'],
-    nothing_recoverable: [409, `Nothing left to recover on this order (status: ${detail || 'unknown'}). The earnings were never credited, are held for a dispute, or were already recovered.`],
+    nothing_recoverable: [409, `Nothing left to recover on this order (status: ${detail || 'unknown'}). The earnings were never credited or were already recovered.`],
     exceeds_recoverable: [409, `That is more than they still hold from this order (${amount}).`],
     entry_required: [400, 'Choose the entry to reverse.'],
     entry_not_found: [404, 'That entry was not found for this publisher.'],
     entry_not_reversible: [409, 'Only repayments and recoveries can be reversed here.'],
     entry_already_reversed: [409, 'This entry was already reversed.'],
     reason_required: [400, 'Write why you are reversing it (the publisher sees it).'],
+    entry_dispute_open: [409, 'This recovery was taken from a dispute hold and the order is still disputed. Settle the dispute first, then reverse it.'],
   };
   const known = map[code];
   if (known) return NextResponse.json({ success: false, error: known[1], code }, { status: known[0] });
@@ -273,7 +274,18 @@ export async function GET(request: NextRequest) {
         p_order_number: order.orderNumber,
       });
       if (netError) throw netError;
-      const recoverable = order.serviceType === 'featured_domain' ? 0 : Math.max(0, round2(net));
+      // A disputed order's earnings already left the balance as a dispute hold.
+      // Recovering takes from that hold first, so nothing is taken twice.
+      let heldForDispute = 0;
+      if (order.status === 'disputed' && order.serviceType !== 'featured_domain') {
+        const { data: hold, error: holdError } = await supabase.rpc('publisher_ledger_order_dispute_hold', {
+          p_user_id: user._id,
+          p_order_id: order._id,
+        });
+        if (holdError) throw holdError;
+        heldForDispute = Math.max(0, round2(hold));
+      }
+      const recoverable = order.serviceType === 'featured_domain' ? 0 : round2(Math.max(0, round2(net)) + heldForDispute);
       return NextResponse.json({
         success: true,
         order: {
@@ -285,6 +297,7 @@ export async function GET(request: NextRequest) {
           completedAt: toIsoUtc(order.completedAt),
           publishedUrl: order.publishedUrl || null,
           recoverable,
+          heldForDispute,
         },
       });
     }
