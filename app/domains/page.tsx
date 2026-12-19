@@ -511,7 +511,7 @@ export default function DomainsPage() {
     setConfirmModal({
       isOpen: true,
       title: 'Reject Pending Offerings (0 Traffic)',
-      message: 'Reject all pending offerings whose domain has 0 organic traffic AND at least 2 of DA / DR / Spam Score above 0? Domains with unfetched (N/A) stats are never touched. Rejection reason will be "No / low organic traffic". This cannot be undone in bulk.',
+      message: 'Reject all pending offerings whose domain has 0 organic traffic AND at least 1 of DA / DR / Spam Score above 0? Domains whose stats were never fetched (DR, DA, Traffic and SS all N/A) are never touched. Rejection reason will be "No / low organic traffic". This cannot be undone in bulk.',
       confirmText: 'Reject',
       cancelText: 'Cancel',
       onConfirm: async () => {
@@ -522,7 +522,7 @@ export default function DomainsPage() {
             title: 'Success',
             message: result && result.count > 0
               ? `Rejected ${result.count} pending offering(s) across ${result.domainCount} zero-traffic domain(s) as "No / low organic traffic".`
-              : 'No pending offerings matched (0 traffic with at least 2 of DA/DR/SS above 0).',
+              : 'No pending offerings matched (0 traffic with at least 1 of DA/DR/SS above 0).',
             type: 'success'
           });
           fetchDomains();
@@ -3365,7 +3365,7 @@ export default function DomainsPage() {
                   <XCircle className="w-4 h-4 text-red-600 mt-0.5 flex-shrink-0" />
                   <span>
                     <span className="block text-sm font-medium text-gray-900">Reject Pending (0 Traffic)</span>
-                    <span className="block text-[11px] text-gray-500">0 traffic with real DA / DR / Spam stats, reason "No / low organic traffic"</span>
+                    <span className="block text-[11px] text-gray-500">0 traffic with a DA, DR or Spam score above 0, reason "No / low organic traffic"</span>
                   </span>
                 </button>
                 <button

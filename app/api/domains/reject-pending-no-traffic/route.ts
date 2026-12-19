@@ -2,10 +2,11 @@ import { supabase } from '@/lib/supabase';
 import { checkAuth } from '@/lib/auth';
 
 // Rejects all PENDING offerings (adminApproved IS NULL) whose domain has
-// organicTraffic exactly 0 WITH real stats backing it up: at least 2 of
-// DA / DR / Spam Score must be > 0, so domains whose stats were never
-// fetched (all N/A) or barely fetched are never touched. Rejection reason
-// is 'No / low organic traffic' (matches COMMON_REJECTION_REASONS).
+// organicTraffic exactly 0 and stats that were updated: at least 1 of
+// DA / DR / Spam Score must be > 0. All four columns default to 0, so a
+// domain with all four at 0 never had its stats fetched and is never
+// touched. Rejection reason is 'No / low organic traffic' (matches
+// COMMON_REJECTION_REASONS).
 // Streams NDJSON progress events so the client can show a progress bar.
 export async function POST() {
   if (!(await checkAuth())) {
@@ -57,8 +58,8 @@ export async function POST() {
         }
 
         // 2. Of the domains those offerings belong to, find the ones with
-        // organicTraffic = 0 (strictly 0, never N/A) AND at least 2 of
-        // DA / DR / Spam Score > 0 (stats really were updated)
+        // organicTraffic = 0 AND at least 1 of DA / DR / Spam Score > 0
+        // (stats were updated; all four at 0 means never fetched)
         send({ type: 'phase', phase: 'checking', message: 'Checking domain stats...' });
 
         const uniqueDomainIds = Array.from(
@@ -82,7 +83,7 @@ export async function POST() {
           (data || []).forEach((d: any) => {
             const statsAboveZero = [d.domainAuthority, d.domainRating, d.spamScore]
               .filter((v: any) => typeof v === 'number' && v > 0).length;
-            if (statsAboveZero >= 2) {
+            if (statsAboveZero >= 1) {
               zeroTrafficDomains.add(d._id);
             }
           });
