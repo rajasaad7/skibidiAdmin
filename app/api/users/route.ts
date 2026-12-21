@@ -91,7 +91,11 @@ export async function GET(request: NextRequest) {
     // Build search condition
     let searchCondition = '';
     if (search) {
-      searchCondition = `AND (u."fullName" ILIKE '%${search}%' OR u.email ILIKE '%${search}%')`;
+      // This text is placed inside a quoted SQL string by the database
+      // function, so a quote in it must be doubled or it would end the string
+      // and let the rest run as SQL.
+      const safeSearch = search.replace(/[\u0000\\]/g, '').slice(0, 200).replace(/'/g, "''");
+      searchCondition = `AND (u."fullName" ILIKE '%${safeSearch}%' OR u.email ILIKE '%${safeSearch}%')`;
     }
 
     // Build ORDER BY clause

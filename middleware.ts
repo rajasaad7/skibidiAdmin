@@ -14,21 +14,45 @@ const PUBLIC_API_PATHS = new Set<string>([
   '/api/webhooks/paypal-payouts',
 ]);
 
+// API paths the limited "colleague" role may call. They mirror the pages that
+// role can open (/domains, /activity, /contacts) plus what the shared sidebar
+// and domain editor need. Everything else is super admin only.
+const COLLEAGUE_API_PREFIXES = [
+  '/api/domains',
+  '/api/activity',
+  '/api/contacts',
+  '/api/categories',
+  '/api/notifications',
+  '/api/auth/',
+];
+
 export async function middleware(request: NextRequest) {
   const path = request.nextUrl.pathname;
   const token = request.cookies.get('super_admin_auth')?.value;
   const session = await verifySessionToken(token);
   const isAuthenticated = session !== null;
-  const userRole =
+  // Signed session: the role inside the token. Legacy (local development)
+  // session: the plain cookie, as before.
+  const userRole: 'super_admin' | 'colleague' | undefined =
     session && 'role' in session
       ? session.role
-      : (request.cookies.get('user_role')?.value as 'super_admin' | 'colleague' | undefined);
+      : session
+        ? ((request.cookies.get('user_role')?.value as 'super_admin' | 'colleague' | undefined) ?? 'super_admin')
+        : undefined;
 
   // ── API routes ──
   if (path.startsWith('/api/')) {
     if (PUBLIC_API_PATHS.has(path)) return NextResponse.next();
     if (!isAuthenticated) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    if (userRole !== 'super_admin') {
+      const allowed = COLLEAGUE_API_PREFIXES.some(
+        (prefix) => path === prefix || path.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`)
+      );
+      if (!allowed) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
     }
     return NextResponse.next();
   }

@@ -24,15 +24,24 @@ export async function requireSuperAdmin(): Promise<{ ok: boolean; email: string 
   return { ok: role === 'super_admin', email: cookieStore.get('super_admin_email')?.value || 'admin' };
 }
 
+// Email and role come from the signed session token. The plain
+// super_admin_email / user_role cookies can be edited in the browser, so they
+// are only read for a legacy (local development) session.
 export async function getAdminEmail() {
   const cookieStore = await cookies();
-  return cookieStore.get('super_admin_email')?.value || 'admin@linkwatcher.io';
+  const session = await verifySessionToken(cookieStore.get('super_admin_auth')?.value);
+  if (session && 'email' in session) return session.email;
+  if (session) return cookieStore.get('super_admin_email')?.value || 'admin@linkwatcher.io';
+  return 'admin@linkwatcher.io';
 }
 
 export async function getUserRole(): Promise<UserRole> {
   const cookieStore = await cookies();
-  const role = cookieStore.get('user_role')?.value as UserRole;
-  return role || 'super_admin';
+  const session = await verifySessionToken(cookieStore.get('super_admin_auth')?.value);
+  if (session && 'role' in session) return session.role === 'super_admin' ? 'super_admin' : 'colleague';
+  if (session) return (cookieStore.get('user_role')?.value as UserRole) || 'super_admin';
+  // No valid session: never hand out the higher role.
+  return 'colleague';
 }
 
 export async function setAuth(email: string, role: UserRole = 'super_admin') {

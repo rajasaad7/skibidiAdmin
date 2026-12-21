@@ -9,14 +9,20 @@
 // of payloadB64 with ADMIN_SESSION_SECRET. verifySessionToken recomputes the
 // signature with a constant-time compare.
 //
-// Backward compatible: while ADMIN_SESSION_SECRET is unset, the legacy literal
-// value "true" is still accepted so a deploy before the env var is set does not
-// lock the admin out. Once the secret is set and the admin signs in again, the
-// legacy value is rejected, closing the cookie-forgery hole.
+// ADMIN_SESSION_SECRET is required in production: without it nobody can sign
+// in and no cookie is accepted, so a missing variable can never leave the
+// panel open to a forged cookie. Only local development (NODE_ENV other than
+// "production") still accepts the old literal value "true" when the secret is
+// unset.
 
 import type { UserRole } from './auth-types';
 
 const te = new TextEncoder();
+
+// The unsigned legacy cookie is a development convenience only.
+function legacyAllowed(): boolean {
+  return process.env.NODE_ENV !== 'production';
+}
 
 function bytesToB64Url(bytes: Uint8Array): string {
   let bin = '';
@@ -59,8 +65,10 @@ export interface SessionPayload {
 
 export async function signSessionToken(email: string, role: UserRole): Promise<string> {
   const secret = process.env.ADMIN_SESSION_SECRET;
-  // No secret configured yet: keep the legacy value so nothing breaks pre-rollout.
-  if (!secret) return 'true';
+  if (!secret) {
+    if (legacyAllowed()) return 'true';
+    throw new Error('ADMIN_SESSION_SECRET is not set: admin sign-in is disabled until it is.');
+  }
   const payload: SessionPayload = { email, role, iat: Date.now() };
   const payloadB64 = bytesToB64Url(te.encode(JSON.stringify(payload)));
   const sig = await hmac(payloadB64, secret);
@@ -76,8 +84,8 @@ export async function verifySessionToken(
   const secret = process.env.ADMIN_SESSION_SECRET;
 
   if (!secret) {
-    // Transition window: accept only the legacy literal while unconfigured.
-    return token === 'true' ? { legacy: true } : null;
+    // Local development only: accept the legacy literal while unconfigured.
+    return legacyAllowed() && token === 'true' ? { legacy: true } : null;
   }
 
   const dot = token.indexOf('.');
