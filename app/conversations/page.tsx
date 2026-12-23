@@ -28,6 +28,22 @@ interface FlagRow {
   createdAt: string;
   user?: Person | null;
   counterpart?: Person | null;
+  about?: ConversationKind | null;
+}
+
+// What a conversation is about: one order, one site, or everything else
+// between the two people (general).
+interface ConversationKind {
+  type?: 'general' | 'site' | 'order';
+  orderNumber?: string | null;
+  domainName?: string | null;
+}
+
+interface RelatedConversation extends ConversationKind {
+  _id: string;
+  messageCount: number;
+  closedAt: string | null;
+  lastMessageAt: string | null;
 }
 
 interface ThreadMessage {
@@ -36,6 +52,7 @@ interface ThreadMessage {
   senderRole: 'buyer' | 'publisher' | 'admin';
   body: string;
   domainName: string | null;
+  orderNumber: string | null;
   createdAt: string;
   deliveredAt: string | null;
   readAt: string | null;
@@ -46,11 +63,13 @@ interface ThreadMessage {
 }
 
 interface ThreadData {
-  conversation: { _id: string; buyerId: string; publisherId: string; closedAt: string | null; closedBy: string | null; messageCount: number };
+  conversation: ConversationKind & { _id: string; buyerId: string; publisherId: string; closedAt: string | null; closedBy: string | null; messageCount: number };
   buyer: Person | null;
   publisher: Person | null;
   messages: ThreadMessage[];
   flags: FlagRow[];
+  related?: RelatedConversation[];
+  relatedTotal?: number;
 }
 
 const SOURCE_META: Record<FlagRow['source'], { label: string; className: string; icon: React.ElementType }> = {
@@ -83,6 +102,11 @@ const formatWhen = (value: string | null) =>
     : '';
 
 const personName = (p?: Person | null) => p?.fullName?.trim() || p?.email || 'Unknown user';
+
+const conversationKind = (c?: ConversationKind | null) =>
+  c?.type === 'order' ? `Order ${c.orderNumber || ''}`.trim()
+    : c?.type === 'site' ? `Site ${c.domainName || ''}`.trim()
+    : 'General';
 
 function Pill({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
@@ -307,7 +331,12 @@ export default function ConversationsPage() {
                       <p className="font-medium text-gray-900">{personName(flag.user)}</p>
                       <p className="text-xs text-gray-500">{flag.user?.email}</p>
                     </td>
-                    <td className="px-4 py-3 text-gray-700">{flag.counterpart ? personName(flag.counterpart) : ''}</td>
+                    <td className="px-4 py-3 text-gray-700">
+                      {flag.counterpart ? personName(flag.counterpart) : ''}
+                      {flag.about && flag.about.type && flag.about.type !== 'general' && (
+                        <p className="text-xs text-gray-500">{conversationKind(flag.about)}</p>
+                      )}
+                    </td>
                     <td className="px-4 py-3 max-w-md">
                       <p className="font-medium text-gray-900">{CATEGORY_LABELS[flag.category || ''] || flag.category || 'Other'}</p>
                       <p className="text-xs text-gray-500 line-clamp-2">{flag.reason}</p>
@@ -378,6 +407,29 @@ export default function ConversationsPage() {
                     <PersonCard label="Publisher" person={thread.publisher} />
                   </div>
 
+                  <div className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700">
+                    <p className="font-semibold text-gray-900">About: {conversationKind(thread.conversation)}</p>
+                    {(thread.relatedTotal || 0) > 0 && (
+                      <div className="mt-2">
+                        <p className="text-xs text-gray-500 mb-1.5">
+                          These two have {thread.relatedTotal} more conversation{thread.relatedTotal === 1 ? '' : 's'}. A lock covers all of them.
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(thread.related || []).map((other) => (
+                            <button
+                              key={other._id}
+                              onClick={() => loadThread(other._id)}
+                              disabled={threadLoading}
+                              className="px-2 py-1 rounded-md border border-gray-200 text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                            >
+                              {conversationKind(other)} · {other.messageCount}{other.closedAt ? ' · locked' : ''}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   <div className="flex items-center justify-between">
                     <p className="text-sm font-semibold text-gray-900">
                       Full conversation · {thread.messages.length} messages
@@ -388,7 +440,8 @@ export default function ConversationsPage() {
                       disabled={busy}
                       className="px-3 py-1.5 rounded-lg border border-gray-300 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
                     >
-                      {thread.conversation.closedAt ? 'Unlock conversation' : 'Lock conversation'}
+                      {thread.conversation.closedAt ? 'Unlock' : 'Lock'}{' '}
+                      {(thread.relatedTotal || 0) > 0 ? `all ${(thread.relatedTotal || 0) + 1} conversations` : 'conversation'}
                     </button>
                   </div>
 
@@ -410,7 +463,8 @@ export default function ConversationsPage() {
                           <div className={`max-w-[85%] rounded-xl px-3 py-2 border ${flagged ? 'bg-red-50 border-red-300' : fromBuyer ? 'bg-white border-gray-200' : 'bg-blue-50 border-blue-200'}`}>
                             <p className="text-[11px] font-semibold text-gray-500">
                               {fromBuyer ? 'Buyer' : 'Publisher'} · {formatWhen(message.createdAt)}
-                              {message.domainName ? ` · ${message.domainName}` : ''}
+                              {message.domainName && thread.conversation.type !== 'site' ? ` · ${message.domainName}` : ''}
+                              {message.orderNumber && thread.conversation.type !== 'order' ? ` · Order ${message.orderNumber}` : ''}
                               {message.screenStatus === 'pending' ? ' · not checked yet' : ''}
                             </p>
                             <p className="text-sm text-gray-900 whitespace-pre-wrap break-words">{message.body}</p>
@@ -447,7 +501,9 @@ export default function ConversationsPage() {
                           disabled={!!thread.conversation.closedAt}
                           className="h-4 w-4 rounded border-gray-300 accent-blue-600"
                         />
-                        {thread.conversation.closedAt ? 'Conversation is already locked' : 'Lock the conversation after sending'}
+                        {thread.conversation.closedAt
+                          ? 'Conversation is already locked'
+                          : (thread.relatedTotal || 0) > 0 ? 'Lock all their conversations after sending' : 'Lock the conversation after sending'}
                       </label>
                       <button
                         onClick={sendModeratorMessage}

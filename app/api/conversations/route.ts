@@ -12,6 +12,34 @@ import { requireSuperAdmin } from '@/lib/auth';
 
 const PAGE_SIZE = 25;
 const FLAG_STATUSES = ['open', 'dismissed', 'actioned'];
+// A buyer and a publisher can have several conversations: a general one, one
+// per site and one per order. The drawer lists the others, newest first.
+const RELATED_LIMIT = 50;
+const KIND_COLUMNS = '_id, type, orderNumber, domainName';
+
+type Pair = { buyerId: string; publisherId: string };
+
+async function pairOf(conversationId: string): Promise<Pair | null> {
+  const { data } = await supabase
+    .from('marketplace_conversations')
+    .select('buyerId, publisherId')
+    .eq('_id', conversationId)
+    .maybeSingle();
+  return data ? { buyerId: data.buyerId, publisherId: data.publisherId } : null;
+}
+
+// A lock is for the two people, not for one thread: locking only one of their
+// conversations would leave the others open. Locking keeps the time and the
+// name of a lock that is already there; unlocking opens all of them.
+function lockPair(pair: Pair, closing: boolean, adminEmail: string | null | undefined) {
+  const now = new Date().toISOString();
+  const write = supabase
+    .from('marketplace_conversations')
+    .update({ closedAt: closing ? now : null, closedBy: closing ? adminEmail ?? null : null, updatedAt: now })
+    .eq('buyerId', pair.buyerId)
+    .eq('publisherId', pair.publisherId);
+  return closing ? write.is('closedAt', null) : write;
+}
 
 type Person = { _id: string; fullName: string | null; email: string | null; isSuspended: boolean | null };
 
@@ -38,7 +66,7 @@ export async function GET(request: NextRequest) {
         supabase.from('marketplace_conversations').select('*').eq('_id', conversationId).maybeSingle(),
         supabase
           .from('marketplace_conversation_messages')
-          .select('_id, senderId, senderRole, body, domainName, createdAt, deliveredAt, readAt, screenStatus, screenReason, editedAt, originalBody')
+          .select('_id, senderId, senderRole, body, domainName, orderNumber, createdAt, deliveredAt, readAt, screenStatus, screenReason, editedAt, originalBody')
           .eq('conversationId', conversationId)
           .order('createdAt', { ascending: true })
           .limit(1000),
@@ -50,7 +78,18 @@ export async function GET(request: NextRequest) {
           .limit(200),
       ]);
       if (!conversation) return NextResponse.json({ success: false, error: 'Conversation not found' }, { status: 404 });
-      const people = await peopleById([conversation.buyerId, conversation.publisherId]);
+      const [people, relatedRes] = await Promise.all([
+        peopleById([conversation.buyerId, conversation.publisherId]),
+        supabase
+          .from('marketplace_conversations')
+          .select(`${KIND_COLUMNS}, messageCount, closedAt, lastMessageAt`, { count: 'exact' })
+          .eq('buyerId', conversation.buyerId)
+          .eq('publisherId', conversation.publisherId)
+          .neq('_id', conversationId)
+          .gt('messageCount', 0)
+          .order('lastMessageAt', { ascending: false })
+          .limit(RELATED_LIMIT),
+      ]);
       return NextResponse.json({
         success: true,
         conversation,
@@ -58,6 +97,8 @@ export async function GET(request: NextRequest) {
         publisher: people.get(conversation.publisherId) || null,
         messages: messages || [],
         flags: flags || [],
+        related: relatedRes.data || [],
+        relatedTotal: relatedRes.count ?? (relatedRes.data || []).length,
       });
     }
 
@@ -83,7 +124,14 @@ export async function GET(request: NextRequest) {
     if (flagsRes.error) throw flagsRes.error;
 
     const flags = flagsRes.data || [];
-    const people = await peopleById(flags.flatMap((f: any) => [f.userId, f.counterpartId]));
+    const conversationIds = [...new Set(flags.map((f: any) => f.conversationId).filter(Boolean))] as string[];
+    const [people, kindsRes] = await Promise.all([
+      peopleById(flags.flatMap((f: any) => [f.userId, f.counterpartId])),
+      conversationIds.length
+        ? supabase.from('marketplace_conversations').select(KIND_COLUMNS).in('_id', conversationIds)
+        : Promise.resolve({ data: [] as any[] }),
+    ]);
+    const kinds = new Map((kindsRes.data || []).map((c: any) => [c._id, c]));
 
     return NextResponse.json({
       success: true,
@@ -91,6 +139,7 @@ export async function GET(request: NextRequest) {
         ...f,
         user: people.get(f.userId) || null,
         counterpart: people.get(f.counterpartId) || null,
+        about: (f.conversationId && kinds.get(f.conversationId)) || null,
       })),
       total: flagsRes.count || 0,
       page,
@@ -115,7 +164,7 @@ async function recountOpenFlags(conversationId: string | null) {
 }
 
 // PATCH { flagId, status: 'dismissed' | 'actioned' | 'open', adminNote?, allInConversation? }
-// PATCH { conversationId, action: 'close' | 'reopen' }
+// PATCH { conversationId, action: 'close' | 'reopen' }   every conversation between those two people
 // PATCH { conversationId, action: 'message', message, lock? }
 export async function PATCH(request: NextRequest) {
   const admin = await requireSuperAdmin();
@@ -152,6 +201,10 @@ export async function PATCH(request: NextRequest) {
           data: { actionUrl: `/marketplace/publisher/conversations?c=${body.conversationId}`, conversationId: body.conversationId } },
       ]);
       if (notifyError) console.error('Conversation moderator notification failed:', notifyError.message);
+      if (body.lock === true && result.buyerId && result.publisherId) {
+        const { error: lockError } = await lockPair({ buyerId: result.buyerId, publisherId: result.publisherId }, true, admin.email);
+        if (lockError) console.error('Conversation lock for the pair failed:', lockError.message);
+      }
       return NextResponse.json({ success: true });
     }
 
@@ -159,15 +212,9 @@ export async function PATCH(request: NextRequest) {
       if (typeof body.conversationId !== 'string') {
         return NextResponse.json({ success: false, error: 'conversationId is required' }, { status: 400 });
       }
-      const closing = body.action === 'close';
-      const { error } = await supabase
-        .from('marketplace_conversations')
-        .update({
-          closedAt: closing ? new Date().toISOString() : null,
-          closedBy: closing ? admin.email : null,
-          updatedAt: new Date().toISOString(),
-        })
-        .eq('_id', body.conversationId);
+      const pair = await pairOf(body.conversationId);
+      if (!pair) return NextResponse.json({ success: false, error: 'Conversation not found' }, { status: 404 });
+      const { error } = await lockPair(pair, body.action === 'close', admin.email);
       if (error) throw error;
       return NextResponse.json({ success: true });
     }
