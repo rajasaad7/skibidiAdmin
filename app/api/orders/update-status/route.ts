@@ -1,6 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
 import { sendTrueEmailer, formatOrderDisputeEmail, formatOrderDisputeResolvedEmail } from '@/lib/email';
+import {
+  publisherTookOrderOnAt,
+  readRefundFeeRuleStart,
+  refundFeeRuleApplies,
+  readRefundImpact,
+  refundFeeAtStake,
+  isRefundFeeDecision,
+} from '@/lib/orderRefundImpact';
 
 export async function POST(request: NextRequest) {
   try {
@@ -39,7 +47,10 @@ export async function POST(request: NextRequest) {
       rejectionReason,
       refundReason,
       refundedAmount,
-      disputeReason
+      disputeReason,
+      // The admin's choice when saving Refunded: 'charge' or 'waive' the
+      // platform fees the publisher would be charged for this refund.
+      refundFeeDecision
     } = await request.json();
 
     // Snapshot the current state before writing so we can detect a fresh
@@ -49,7 +60,7 @@ export async function POST(request: NextRequest) {
     if (status === 'disputed' || status === 'completed' || status === 'refunded') {
       const { data } = await supabase
         .from('marketplace_orders')
-        .select('_id, status, disputeReason, orderNumber, publisherId, buyerId, domains(domainName)')
+        .select('_id, status, disputeReason, orderNumber, publisherId, buyerId, serviceType, platformFee, totalPrice, statusHistory, orderDetails, domains(domainName)')
         .eq('_id', orderId)
         .single();
       existingOrder = data;
@@ -95,10 +106,62 @@ export async function POST(request: NextRequest) {
       updateData.rejectionReason = rejectionReason;
     }
 
-    if ((status === 'refunded' || status === 'refund_requested') && refundReason) {
-      updateData.refundReason = refundReason;
+    if (status === 'refunded' || status === 'refund_requested') {
+      if (refundReason) updateData.refundReason = refundReason;
+      // The amount is saved with or without remarks: the database refunds and
+      // charges by it, so an amount typed without remarks must not be dropped.
       if (refundedAmount) updateData.refundedAmount = refundedAmount;
     }
+
+    // Saving Refunded on an order whose refund would charge the publisher
+    // platform fees: the admin decides, and the decision is saved in the same
+    // update so the database function reads it (handle_order_dispute_earnings;
+    // 'waive' = no fee charged). Without a decision the refund is refused, so
+    // a fee is never charged or waived by accident. Nothing to decide (no fee
+    // at stake, or the facts cannot be read) = the refund is saved as before.
+    let feeAtStake = 0;
+    if (status === 'refunded' && existingOrder && existingOrder.status !== 'refunded') {
+      try {
+        const [{ data: ledgerRows, error: ledgerError }, ruleStart] = await Promise.all([
+          supabase
+            .from('publisher_balance_transactions')
+            .select('type, amount, metadata')
+            .eq('relatedOrderId', orderId),
+          readRefundFeeRuleStart(supabase),
+        ]);
+        if (!ledgerError) {
+          const typedRefund = Number(refundedAmount);
+          feeAtStake = refundFeeAtStake(
+            existingOrder,
+            readRefundImpact(existingOrder.statusHistory, ledgerRows || [], ruleStart),
+            typedRefund > 0 ? typedRefund : null
+          );
+        }
+      } catch (stakeError) {
+        console.error('Refund fee check failed:', stakeError);
+      }
+      if (feeAtStake > 0) {
+        if (!isRefundFeeDecision(refundFeeDecision)) {
+          return NextResponse.json(
+            {
+              success: false,
+              code: 'fee_decision_required',
+              error: 'Choose whether the publisher is charged the platform fee, then save again. Reload the page if you do not see the choice.',
+            },
+            { status: 400 }
+          );
+        }
+        const details =
+          existingOrder.orderDetails && typeof existingOrder.orderDetails === 'object' && !Array.isArray(existingOrder.orderDetails)
+            ? existingOrder.orderDetails
+            : {};
+        updateData.orderDetails = {
+          ...details,
+          refundFee: { decision: refundFeeDecision, decidedAt: new Date().toISOString() },
+        };
+      }
+    }
+    const feeWaived = feeAtStake > 0 && refundFeeDecision === 'waive';
 
     if (status === 'disputed' && disputeReason) {
       updateData.disputeReason = disputeReason;
@@ -138,6 +201,40 @@ export async function POST(request: NextRequest) {
             .eq('_id', histRows[0]._id);
         }
 
+        // What the publisher is told depends on the order: earnings are on
+        // hold only when the order had been completed (the database trigger
+        // holds them when the status is saved), and a refund charges the
+        // platform fee only when the publisher had accepted the order at or
+        // after the start of that rule. Read after the update; a failed read
+        // keeps the copy for a completed order.
+        let earningsHeld: boolean | null = null;
+        let feeAtRisk: boolean | null = null;
+        try {
+          const { data: ledgerRows, error: ledgerError } = await supabase
+            .from('publisher_balance_transactions')
+            .select('type, amount, metadata')
+            .eq('relatedOrderId', orderId);
+          if (!ledgerError && ledgerRows) {
+            let held = 0;
+            for (const row of ledgerRows as any[]) {
+              const meta = row.metadata || {};
+              if (meta.dispute === true && (row.type === 'chargeback' || row.type === 'adjustment')) {
+                held -= Number(row.amount) || 0;
+              }
+            }
+            earningsHeld = Math.round(held * 100) / 100 > 0;
+            feeAtRisk =
+              existingOrder.serviceType !== 'featured_domain' &&
+              (Number(existingOrder.platformFee) || 0) > 0 &&
+              refundFeeRuleApplies(
+                publisherTookOrderOnAt(existingOrder.statusHistory),
+                await readRefundFeeRuleStart(supabase)
+              );
+          }
+        } catch (ledgerErr) {
+          console.error('Dispute ledger lookup failed:', ledgerErr);
+        }
+
         const recipients: { role: 'publisher' | 'buyer'; userId: string | null }[] = [
           { role: 'publisher', userId: existingOrder.publisherId },
           { role: 'buyer', userId: existingOrder.buyerId },
@@ -164,6 +261,7 @@ export async function POST(request: NextRequest) {
                   orderId,
                   domainName: existingOrder.domains?.domainName || null,
                   disputeReason,
+                  ...(recipient.role === 'publisher' ? { earningsHeld, feeAtRisk } : {}),
                 }),
                 senderName: 'Linkwatcher Marketplace',
                 senderEmail: 'marketplace@linkwatcher.io',
@@ -182,7 +280,9 @@ export async function POST(request: NextRequest) {
 
     // Dispute settled (disputed -> completed or refunded): notify BOTH parties
     // with the same template. The DB trigger handles the money on its own
-    // (completed releases the held earnings, refunded credits the buyer wallet).
+    // (completed releases the held earnings, refunded credits the buyer wallet
+    // and charges the publisher the platform fees that go back to the buyer,
+    // unless the admin chose not to charge them).
     if (
       (status === 'completed' || status === 'refunded') &&
       existingOrder &&
@@ -197,6 +297,9 @@ export async function POST(request: NextRequest) {
         // falls back to the generic wording (never blocks the notification).
         let earningsWithheld: number | null = null;
         let feesRecovered: number | null = null;
+        // True when the fee was charged for a refund after acceptance (the order
+        // was never completed), not on top of held earnings.
+        let feeAfterAcceptance = false;
         if (resolution === 'refunded') {
           try {
             const { data: ledgerRows, error: ledgerError } = await supabase
@@ -209,8 +312,10 @@ export async function POST(request: NextRequest) {
               for (const row of ledgerRows as any[]) {
                 const amount = Number(row.amount) || 0;
                 const meta = row.metadata || {};
-                if (meta.disputeFeeRecovery === true) fees -= amount;
-                else if (meta.dispute === true && (row.type === 'chargeback' || row.type === 'adjustment')) held -= amount;
+                if (meta.disputeFeeRecovery === true) {
+                  fees -= amount;
+                  if (meta.afterAcceptance === true) feeAfterAcceptance = true;
+                } else if (meta.dispute === true && (row.type === 'chargeback' || row.type === 'adjustment')) held -= amount;
               }
               earningsWithheld = Math.round(held * 100) / 100;
               feesRecovered = Math.round(fees * 100) / 100;
@@ -250,7 +355,7 @@ export async function POST(request: NextRequest) {
                   orderId,
                   domainName: existingOrder.domains?.domainName || null,
                   disputeReason: existingOrder.disputeReason,
-                  ...(recipient.role === 'publisher' ? { earningsWithheld, feesRecovered } : {}),
+                  ...(recipient.role === 'publisher' ? { earningsWithheld, feesRecovered, feeAfterAcceptance, feeWaived } : {}),
                 }),
                 senderName: 'Linkwatcher Marketplace',
                 senderEmail: 'marketplace@linkwatcher.io',

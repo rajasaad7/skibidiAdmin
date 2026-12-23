@@ -4,6 +4,13 @@ import { useEffect, useRef, useState } from 'react';
 import { RefreshCw, Edit2, X, Trash2, MessageCircle, Send, XCircle, Sparkles, HelpCircle, Pause, ArrowRight, Copy, ChevronDown, Check, Ban, Plug } from 'lucide-react';
 import toast, { Toaster } from 'react-hot-toast';
 import OrderArticleContent from '@/components/OrderArticleContent';
+import {
+  platformFeeInRefund,
+  refundFeeAtStake,
+  readRefundFeeDecision,
+  type OrderRefundImpact,
+  type RefundFeeDecision,
+} from '@/lib/orderRefundImpact';
 
 
 interface Order {
@@ -77,6 +84,15 @@ interface Order {
   connectorClient?: string | null;
   // Set when the publisher last acted on the order through the publisher API or an AI assistant.
   publisherApi?: { action?: string; via?: string; label?: string | null; at?: string } | null;
+  // Payment details plus the record of the buyer's edits made after payment
+  // (buyers can edit an order until the publisher accepts it).
+  orderDetails?: {
+    lastBuyerEditAt?: string;
+    buyerEdits?: { at?: string; fields?: string[]; previous?: Record<string, string | null> }[];
+    [key: string]: unknown;
+  } | null;
+  // What a refund would cost the publisher (single-order read only).
+  refundImpact?: OrderRefundImpact | null;
   // Relations
   domains?: {
     domainName: string;
@@ -120,6 +136,17 @@ interface Clarification {
   askedBy?: ClarificationParty | null;
   answeredBy?: ClarificationParty | null;
 }
+
+// Words for the fields a buyer can edit after payment (same as the app's
+// BUYER_EDIT_FIELD_LABELS in src/lib/orders/stateMachine.js).
+const BUYER_EDIT_FIELD_LABELS: Record<string, string> = {
+  targetUrl: 'target URL',
+  anchorText: 'anchor text',
+  articleTitle: 'article title',
+  articleContent: 'article text',
+  googleDocsLink: 'Google Docs link',
+  specialRequirements: 'special requirements',
+};
 
 // Admin-facing status labels. Kept in sync with the app's order state machine
 // (src/lib/orders/stateMachine.js). Admin uses the neutral, non-role label so a
@@ -301,6 +328,8 @@ export default function OrdersPage() {
   // Admin remarks
   const [adminRemarks, setAdminRemarks] = useState<string>('');
   const [refundAmount, setRefundAmount] = useState<string>('');
+  // The admin's choice when a refund would charge the publisher platform fees.
+  const [refundFeeDecision, setRefundFeeDecision] = useState<RefundFeeDecision | ''>('');
 
   // Edit mode
   const [isEditMode, setIsEditMode] = useState<boolean>(false);
@@ -456,12 +485,76 @@ export default function OrdersPage() {
     setCompletionNotes(order.completionNotes || '');
     setAdminRemarks('');
     setRefundAmount('');
+    setRefundFeeDecision('');
     setIsEditMode(false);
     setCancelPanelOpen(false);
     setCancelReason('');
     setDomainName('');
     setBuyerName('');
     setPublisherName('');
+  };
+
+  // The platform fees the publisher would be charged if Refunded is saved now.
+  // Above zero the admin has to choose: charge them or not (the save route
+  // asks the same question with the same function and refuses without an
+  // answer).
+  const getRefundFeeAtStake = (order: Order | null): number => {
+    if (!order || newStatus !== 'refunded') return 0;
+    const typedRefund = parseFloat(refundAmount);
+    return refundFeeAtStake(order, order.refundImpact, typedRefund > 0 ? typedRefund : null);
+  };
+
+  // What saving the chosen status means for the publisher's balance and for
+  // the buyer's right to edit the order. The database applies the rule when
+  // the status is saved (handle_order_dispute_earnings); this says it before.
+  const getStatusChangeNote = (order: Order | null): string | null => {
+    if (!order || !newStatus || newStatus === order.status) return null;
+    if (order.serviceType === 'featured_domain') return null;
+    const impact = order.refundImpact;
+    if (!impact) return null;
+    // An order the publisher was already paid for follows the dispute rule
+    // (held earnings plus platform fees), described in the dispute panel.
+    if (impact.earned > 0) return null;
+
+    if (newStatus === 'paid' && impact.tookOn) {
+      return impact.ruleStart
+        ? 'Back to Paid undoes the acceptance: the buyer can edit the order again, the publisher has to accept it again, and a refund before they do charges them nothing.'
+        : 'Back to Paid undoes the acceptance: the buyer can edit the order again and the publisher has to accept it again.';
+    }
+    // The fee rule is not switched on in the database: nothing is charged.
+    if (!impact.ruleStart) return null;
+
+    const typedRefund = parseFloat(refundAmount);
+    const fee = platformFeeInRefund(order, typedRefund > 0 ? typedRefund : order.refundedAmount);
+    const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString() : '');
+    const acceptedBeforeRule = `The publisher accepted this order on ${day(impact.tookOnAt)}, before the platform fee rule started (${day(impact.ruleStart)}), so a refund charges them nothing.`;
+    // Cancel & Refund is the refund that never charges the publisher. It is
+    // not offered on a disputed or rejected order, so from there the order
+    // first goes back to Accepted.
+    const noFaultRoute = canCancelRefund(order)
+      ? 'use Cancel & Refund instead, which never charges the publisher.'
+      : 'set the status back to Accepted, save, and then use Cancel & Refund, which never charges the publisher.';
+
+    if (newStatus === 'refunded') {
+      if (order.status === 'cancelled') {
+        return 'A refund of a cancelled order never charges the publisher.';
+      }
+      if (impact.feeCharged > 0) {
+        return `The platform fee of $${impact.feeCharged.toFixed(2)} was already charged to the publisher for this order. It is not charged a second time.`;
+      }
+      if (!impact.tookOn) {
+        return 'The publisher has not accepted this order, so a refund charges them nothing.';
+      }
+      if (!impact.chargeable) return acceptedBeforeRule;
+      if (fee <= 0) {
+        return 'The publisher accepted this order, but this refund gives no platform fee back to the buyer, so the publisher is charged nothing.';
+      }
+      return `The publisher accepted this order, and this refund gives the platform fee of $${fee.toFixed(2)} back to the buyer. Choose below whether the publisher is charged for it. Refunded also counts against the publisher's completion rate: if they are not at fault at all, ${noFaultRoute}`;
+    }
+    if (newStatus === 'rejected' && impact.chargeable && impact.feeCharged <= 0 && fee > 0) {
+      return `The publisher accepted this order. When the buyer claims the refund of a rejected order, the publisher is charged the platform fee that goes back to the buyer: $${fee.toFixed(2)}. If the publisher is not at fault, do not save Rejected: ${noFaultRoute}`;
+    }
+    return null;
   };
 
   // Cancel & Refund is only offered while the order is still in flight.
@@ -611,6 +704,9 @@ export default function OrdersPage() {
         if (adminRemarks) payload.refundReason = adminRemarks;
         if (refundAmount) payload.refundedAmount = parseFloat(refundAmount);
       }
+      if (newStatus === 'refunded' && refundFeeDecision && getRefundFeeAtStake(editingOrder) > 0) {
+        payload.refundFeeDecision = refundFeeDecision;
+      }
       if (newStatus === 'disputed' && adminRemarks) {
         payload.disputeReason = adminRemarks;
       }
@@ -646,6 +742,29 @@ export default function OrdersPage() {
           await fetchUserName(publisherId, 'publisher');
         }
 
+        // The database moves the money when the status is saved: read back
+        // what it did (fee charged or not, refund stamps) so the window shows it.
+        try {
+          const res = await fetch(`/api/orders/${editingOrder._id}`);
+          const fresh = await res.json();
+          if (fresh.success && fresh.order) {
+            setEditingOrder((current) =>
+              current && current._id === fresh.order._id
+                ? {
+                    ...current,
+                    refundImpact: fresh.order.refundImpact,
+                    orderDetails: fresh.order.orderDetails,
+                    refundedAmount: fresh.order.refundedAmount,
+                    refundedAt: fresh.order.refundedAt,
+                  }
+                : current
+            );
+          }
+        } catch {
+          // The window keeps what it has; reopening the order shows the rest.
+        }
+        setRefundFeeDecision('');
+
         // Refresh order lists in background
         fetchStats();
         fetchOrders();
@@ -654,8 +773,17 @@ export default function OrdersPage() {
         setIsSaving(false);
         toast.success('Order updated successfully!');
       } else {
+        // The save route says why when it refuses (for example a refund that
+        // needs the platform fee decision first).
+        let message = 'Failed to update order';
+        try {
+          const data = await response.json();
+          if (data?.code === 'fee_decision_required' && data.error) message = data.error;
+        } catch {
+          // Keep the general message.
+        }
         setIsSaving(false);
-        toast.error('Failed to update order');
+        toast.error(message);
       }
     } catch (error) {
       console.error('Error updating order:', error);
@@ -1146,6 +1274,7 @@ export default function OrdersPage() {
                               : <>Nothing was paid on this order, so no refund is issued; it is just cancelled.</>}
                         </li>
                         <li>The order is <strong>hidden from the publisher</strong> and does <strong>not</strong> count against their completion rate (unlike Refunded or Rejected).</li>
+                        <li>The publisher is <strong>not charged</strong> anything, even if they had already accepted the order (a status of Refunded can charge them the platform fee).</li>
                         <li>Both parties receive an email and an in-app notification with the reason below.</li>
                       </ul>
                     </div>
@@ -1606,6 +1735,43 @@ export default function OrdersPage() {
               <div className="border border-gray-200 rounded-lg p-4 space-y-3">
                 <h4 className="text-sm font-semibold text-gray-900 mb-2">Buyer Submitted Content</h4>
 
+                {/* Edits the buyer made after payment (allowed until the publisher accepts) */}
+                {(() => {
+                  const edits = Array.isArray(editingOrder.orderDetails?.buyerEdits)
+                    ? editingOrder.orderDetails.buyerEdits
+                    : [];
+                  if (edits.length === 0) return null;
+                  const words = (keys?: string[]) =>
+                    (keys || []).map((key) => BUYER_EDIT_FIELD_LABELS[key] || key).join(', ') || 'order details';
+                  return (
+                    <div className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-md px-3 py-2.5">
+                      <p className="font-semibold mb-1">
+                        Edited by the buyer after payment ({edits.length} {edits.length === 1 ? 'time' : 'times'})
+                      </p>
+                      <ul className="space-y-1">
+                        {edits.slice().reverse().map((edit, index) => (
+                          <li key={`${edit.at || 'edit'}-${index}`}>
+                            <span className="font-medium">
+                              {edit.at ? new Date(edit.at).toLocaleString() : 'Time not recorded'}:
+                            </span>{' '}
+                            {words(edit.fields)}
+                            {edit.previous && Object.keys(edit.previous).length > 0 && (
+                              <span className="text-amber-800 break-all">
+                                {' '}· before: {Object.entries(edit.previous)
+                                  .map(([key, value]) => `${BUYER_EDIT_FIELD_LABELS[key] || key} "${value ?? ''}"`)
+                                  .join(', ')}
+                              </span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                      <p className="mt-1.5 text-amber-800">
+                        A buyer can edit an order until the publisher accepts it. The fields below show the current values.
+                      </p>
+                    </div>
+                  );
+                })()}
+
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
                     Article Title
@@ -1871,6 +2037,28 @@ export default function OrdersPage() {
                     options={statusOptions}
                     onChange={setNewStatus}
                   />
+                  {(() => {
+                    const note = getStatusChangeNote(editingOrder);
+                    if (!note) return null;
+                    return (
+                      <p className="mt-2 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-md px-3 py-2.5">
+                        {note}
+                      </p>
+                    );
+                  })()}
+                  {editingOrder.status === 'refunded' && (() => {
+                    // What the refund did to the publisher's platform fees.
+                    const charged = editingOrder.refundImpact?.feeCharged || 0;
+                    const decided = readRefundFeeDecision(editingOrder.orderDetails);
+                    if (charged <= 0 && decided?.decision !== 'waive') return null;
+                    return (
+                      <p className="mt-2 text-xs text-gray-700 bg-gray-50 border border-gray-200 rounded-md px-3 py-2.5">
+                        {charged > 0
+                          ? `Platform fees charged to the publisher for this refund: $${charged.toFixed(2)}.`
+                          : 'Platform fees were not charged to the publisher for this refund (decided when the refund was saved).'}
+                      </p>
+                    );
+                  })()}
                   {editingOrder.status === 'disputed' && (
                     <div className="mt-2 text-xs text-rose-800 bg-rose-50 border border-rose-200 rounded-md px-3 py-2.5">
                       <p className="font-semibold mb-1">Resolve dispute</p>
@@ -1878,6 +2066,15 @@ export default function OrdersPage() {
                         Pick a ruling, then press <strong>Save Changes</strong>. Ruling for the
                         publisher returns the held earnings to their balance; ruling for the buyer
                         keeps the earnings reversed and refunds the amount to the buyer's wallet.
+                      </p>
+                      <p className="mb-2 text-rose-700">
+                        {!editingOrder.refundImpact
+                          ? 'Ruling for the buyer can also charge the publisher the platform fees that go back to the buyer.'
+                          : editingOrder.refundImpact.earned <= 0
+                          ? editingOrder.refundImpact.chargeable
+                            ? 'This order was never completed, so no earnings are held. The publisher had accepted it: when you rule for the buyer, you choose below whether they are charged the platform fee that goes back to the buyer.'
+                            : 'This order was never completed, so no earnings are held: ruling for the buyer costs the publisher nothing.'
+                          : 'When you rule for the buyer, you choose below whether the publisher is also charged the platform fees that go back to the buyer.'}
                       </p>
                       <div className="flex flex-wrap gap-2">
                         <button
@@ -1930,6 +2127,53 @@ export default function OrdersPage() {
                     />
                   </div>
                 )}
+
+                {/* Platform fee: the admin decides whether the publisher is charged */}
+                {(() => {
+                  const atStake = getRefundFeeAtStake(editingOrder);
+                  if (atStake <= 0) return null;
+                  const afterCompletion = (editingOrder.refundImpact?.earned || 0) > 0;
+                  const choice = (value: RefundFeeDecision, label: string, activeClass: string, idleClass: string) => (
+                    <button
+                      type="button"
+                      onClick={() => { setIsEditMode(true); setRefundFeeDecision(value); }}
+                      aria-pressed={refundFeeDecision === value}
+                      className={`px-3 py-1.5 rounded-md border text-xs font-medium transition ${
+                        refundFeeDecision === value ? activeClass : idleClass
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                  return (
+                    <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-3">
+                      <p className="text-sm font-semibold text-amber-900">Platform fee: charge the publisher?</p>
+                      <p className="mt-1 text-xs text-amber-800">
+                        {afterCompletion
+                          ? `This refund gives $${atStake.toFixed(2)} in platform fees back to the buyer, on top of the earnings that are held.`
+                          : `The publisher accepted this order, and this refund gives the platform fee of $${atStake.toFixed(2)} back to the buyer.`}
+                        {' '}Charging takes that amount from the publisher's balance. The buyer's refund is the same either way.
+                      </p>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {choice(
+                          'charge',
+                          `Charge the publisher $${atStake.toFixed(2)}`,
+                          'bg-rose-600 border-rose-600 text-white',
+                          'bg-white border-rose-300 text-rose-700 hover:bg-rose-50'
+                        )}
+                        {choice(
+                          'waive',
+                          'Do not charge the publisher',
+                          'bg-gray-700 border-gray-700 text-white',
+                          'bg-white border-gray-300 text-gray-700 hover:bg-gray-50'
+                        )}
+                      </div>
+                      {!refundFeeDecision && (
+                        <p className="mt-2 text-xs font-medium text-amber-900">Choose one before you save this refund.</p>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Admin Remarks */}
                 <div>
@@ -2037,7 +2281,7 @@ export default function OrdersPage() {
                 </button>
                 <button
                   onClick={handleUpdateStatus}
-                  disabled={isSaving || !newStatus || ((newStatus === 'revision_requested' || newStatus === 'rejected') && !adminRemarks) || (newStatus === 'disputed' && editingOrder.status !== 'disputed' && !adminRemarks)}
+                  disabled={isSaving || !newStatus || ((newStatus === 'revision_requested' || newStatus === 'rejected') && !adminRemarks) || (newStatus === 'disputed' && editingOrder.status !== 'disputed' && !adminRemarks) || (getRefundFeeAtStake(editingOrder) > 0 && !refundFeeDecision)}
                   className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
                 >
                   {isSaving && (

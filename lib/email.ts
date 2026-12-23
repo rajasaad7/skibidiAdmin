@@ -250,19 +250,36 @@ export function formatOrderDisputeEmail(data: {
   orderId: string;
   domainName?: string | null;
   disputeReason?: string | null;
+  // Publisher only, read from the order and its ledger when the dispute opens
+  // (see the update-status route). earningsHeld false = the order was never
+  // completed, so nothing is on hold. feeAtRisk = the publisher had accepted
+  // the order and the buyer paid a platform fee, so a refund can charge that
+  // fee (the admin who settles the dispute decides).
+  // Left out (the lookup failed), the copy for a completed order is used.
+  earningsHeld?: boolean | null;
+  feeAtRisk?: boolean | null;
 }) {
   const orderLabel = orderPhrase(data.orderNumber, data.domainName);
   const url =
     data.role === 'publisher'
       ? `https://app.linkwatcher.io/marketplace/publisher/orders/${data.orderId}`
       : `https://app.linkwatcher.io/marketplace/orders/${data.orderId}`;
+  const nothingHeld = data.earningsHeld === false;
+  const publisherIntro = nothingHeld
+    ? `A dispute has been opened on your ${orderLabel}. The reason for the dispute is shown below.`
+    : `A dispute has been opened on your ${orderLabel}. While the dispute is reviewed, the earnings from this order are on hold and have been deducted from your available balance.`;
+  const publisherNextSteps = nothingHeld
+    ? data.feeAtRisk
+      ? `<strong>What happens next:</strong> please review the reason below and fix the issue on this order. If the issue is resolved, the dispute will be closed. If it is not resolved, the order will be refunded to the buyer and, because you accepted this order, the platform fee returned to the buyer can be charged to your publisher balance. Our support team decides this when it settles the dispute.`
+      : `<strong>What happens next:</strong> please review the reason below and fix the issue on this order. If the issue is resolved, the dispute will be closed. If it is not resolved, the order will be refunded to the buyer.`
+    : `<strong>What happens next:</strong> please review the reason below and fix the issue on this order. If the issue is resolved, the dispute will be closed and your held earnings will be returned to your balance. If it is not resolved, the order will be refunded to the buyer, the held earnings will not be released and the platform fees returned to the buyer can be charged to your publisher balance. Our support team decides this when it settles the dispute.`;
   const intro =
     data.role === 'publisher'
-      ? `A dispute has been opened on your ${orderLabel}. While the dispute is reviewed, the earnings from this order are on hold and have been deducted from your available balance.`
+      ? publisherIntro
       : `A dispute has been opened on your ${orderLabel}. The reason for the dispute is shown below, and the publisher has been asked to resolve it.`;
   const nextSteps =
     data.role === 'publisher'
-      ? `<strong>What happens next:</strong> please review the reason below and fix the issue on this order. If the issue is resolved, the dispute will be closed and your held earnings will be returned to your balance. If it is not resolved, the order will be refunded to the buyer and the held earnings will not be released.`
+      ? publisherNextSteps
       : `<strong>What happens next:</strong> the publisher is expected to fix the issue described below. If they resolve it, the dispute will be closed and the order will be marked completed. If it is not resolved, the order amount will be refunded to you.`;
   return renderEmail({
     badge: 'Dispute opened',
@@ -287,7 +304,8 @@ export function formatOrderDisputeEmail(data: {
  * Notification sent to BOTH the publisher and the buyer when an admin settles a
  * disputed order, either back to completed (publisher fixed it, held earnings
  * released) or to refunded (order amount returned to the buyer's wallet, held
- * earnings kept).
+ * earnings kept, and the platform fees returned to the buyer charged to the
+ * publisher unless the admin chose not to charge them).
  */
 export function formatOrderDisputeResolvedEmail(data: {
   role: 'publisher' | 'buyer';
@@ -299,9 +317,15 @@ export function formatOrderDisputeResolvedEmail(data: {
   disputeReason?: string | null;
   // Publisher + refunded only: exact amounts read from the publisher ledger
   // after the settle (see update-status route). feesRecovered is the platform
-  // fee amount the dispute trigger debited on top of the held earnings.
+  // fee amount the dispute trigger debited: on top of the held earnings for an
+  // order that had been completed, or alone for an order the publisher had
+  // accepted but never completed (feeAfterAcceptance says which). Both amounts
+  // null = the ledger could not be read.
   earningsWithheld?: number | null;
   feesRecovered?: number | null;
+  feeAfterAcceptance?: boolean | null;
+  // The admin who settled the dispute chose not to charge the platform fees.
+  feeWaived?: boolean | null;
 }) {
   const orderLabel = orderPhrase(data.orderNumber, data.domainName);
   const url =
@@ -312,12 +336,24 @@ export function formatOrderDisputeResolvedEmail(data: {
   const usd = (n: number) => `$${n.toFixed(2)}`;
   const withheld = Number(data.earningsWithheld) || 0;
   const fees = Number(data.feesRecovered) || 0;
-  // Only state amounts when a platform fee recovery actually happened; every
-  // other case keeps the original wording.
+  const ledgerRead = data.earningsWithheld != null && data.feesRecovered != null;
+  // Amounts are stated only when the ledger shows them. Four cases: earnings
+  // held and fees recovered (a completed order), the fee alone (accepted, never
+  // completed), nothing at all (never accepted, or no fee to give back), and
+  // the original wording when earnings were held without a fee or the ledger
+  // could not be read. When the admin chose not to charge the platform fees,
+  // the last two say so.
+  const waivedNote = data.feeWaived && fees <= 0
+    ? ' Our support team decided not to charge you the platform fee that was returned to the buyer.'
+    : '';
   const publisherRefundedCopy =
-    fees > 0 && withheld > 0
+    fees > 0 && data.feeAfterAcceptance
+      ? `<strong>What this means for you:</strong> the order has been refunded to the buyer. Because you had accepted this order, the platform fee of <strong>${usd(fees)}</strong> that was returned to the buyer has been charged to your publisher balance, as set out in the Marketplace Terms of Use. You can see the entry under Account activity on your Earnings page. If you believe this outcome is incorrect, please contact our support team.`
+      : ledgerRead && fees <= 0 && withheld <= 0
+      ? `<strong>What this means for you:</strong> the order has been refunded to the buyer. No earnings had been credited to you for this order, so nothing was deducted from your publisher balance.${waivedNote} If you believe this outcome is incorrect, please contact our support team.`
+      : fees > 0 && withheld > 0
       ? `<strong>What this means for you:</strong> the order has been refunded to the buyer and, under the Marketplace Terms of Use, you are responsible for the full amount refunded. The <strong>${usd(withheld)}</strong> in earnings that were on hold for this order will not be released, and <strong>${usd(fees)}</strong> in platform fees returned to the buyer has been deducted from your publisher balance (<strong>${usd(withheld + fees)}</strong> in total). If your balance is negative, it will be settled from your future earnings. If you believe this outcome is incorrect, please contact our support team.`
-      : `<strong>What this means for you:</strong> the order amount has been refunded to the buyer and the earnings that were on hold for this order will not be released. If you believe this outcome is incorrect, please contact our support team.`;
+      : `<strong>What this means for you:</strong> the order amount has been refunded to the buyer and the earnings that were on hold for this order will not be released.${waivedNote} If you believe this outcome is incorrect, please contact our support team.`;
   const intro = completed
     ? `The dispute on your ${orderLabel} has been resolved and the order is now marked as <strong>completed</strong>.`
     : `The dispute on your ${orderLabel} could not be resolved and the order has been <strong>refunded</strong> to the buyer.`;
@@ -378,7 +414,7 @@ export function formatOrderCancelledEmail(data: {
     ? refunded
       ? `<strong>What this means for you:</strong> the full order amount is available in your wallet right away and can be used on any future marketplace order. No further action is needed.`
       : `<strong>What this means for you:</strong> this order is closed and nothing was charged. No further action is needed.`
-    : `<strong>What this means for you:</strong> please do not publish or continue any work for this order. It has been removed from your orders page, it is not counted as a rejected or failed order, and it does <strong>not</strong> affect your completion rate or publisher rating.`;
+    : `<strong>What this means for you:</strong> please do not publish or continue any work for this order. It has been removed from your orders page, it is not counted as a rejected or failed order, and it does <strong>not</strong> affect your completion rate or publisher rating. Nothing is charged to your publisher balance for this cancellation.`;
   return renderEmail({
     badge: isBuyer && refunded ? 'Order cancelled and refunded' : 'Order cancelled',
     tone: 'red',

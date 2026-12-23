@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
+import { readRefundImpact, readRefundFeeRuleStart, type OrderRefundImpact } from '@/lib/orderRefundImpact';
 
 export async function GET(
   request: Request,
@@ -53,9 +54,28 @@ export async function GET(
       seller = order.publisherId ? usersMap.get(order.publisherId) || null : null;
     }
 
+    // What a refund would cost the publisher: read from the order's history
+    // and its ledger rows, shown as a note under the status field. A failed
+    // read leaves the note out and never blocks the order.
+    let refundImpact: OrderRefundImpact | null = null;
+    try {
+      const [{ data: ledgerRows, error: ledgerError }, ruleStart] = await Promise.all([
+        supabase
+          .from('publisher_balance_transactions')
+          .select('type, amount, metadata')
+          .eq('relatedOrderId', id),
+        readRefundFeeRuleStart(supabase),
+      ]);
+      if (!ledgerError) {
+        refundImpact = readRefundImpact(order.statusHistory, ledgerRows || [], ruleStart);
+      }
+    } catch (impactError) {
+      console.error('Error reading refund impact:', impactError);
+    }
+
     return NextResponse.json({
       success: true,
-      order: { ...order, buyer, seller },
+      order: { ...order, buyer, seller, refundImpact },
     });
   } catch (error) {
     console.error('Error fetching order:', error);
