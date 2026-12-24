@@ -22,8 +22,8 @@ async function allowedRecipients(kind: string, recipients: { email: string; name
  * Docs: https://help.trueemailer.com/docs/send-email-using-api
  *
  * Reads config from env:
- *   TRUEMAILER_API_URL   — full send endpoint
- *   TRUEMAILER_API_TOKEN — webhook access token (Bearer)
+ *   TRUEMAILER_API_URL     full send endpoint
+ *   TRUEMAILER_API_TOKEN   webhook access token (Bearer)
  *
  * The sender domain must be verified in the TrueEmailer account.
  */
@@ -352,7 +352,7 @@ export function formatOrderDisputeResolvedEmail(data: {
       : ledgerRead && fees <= 0 && withheld <= 0
       ? `<strong>What this means for you:</strong> the order has been refunded to the buyer. No earnings had been credited to you for this order, so nothing was deducted from your publisher balance.${waivedNote} If you believe this outcome is incorrect, please contact our support team.`
       : fees > 0 && withheld > 0
-      ? `<strong>What this means for you:</strong> the order has been refunded to the buyer and, under the Marketplace Terms of Use, you are responsible for the full amount refunded. The <strong>${usd(withheld)}</strong> in earnings that were on hold for this order will not be released, and <strong>${usd(fees)}</strong> in platform fees returned to the buyer has been deducted from your publisher balance (<strong>${usd(withheld + fees)}</strong> in total). If your balance is negative, it will be settled from your future earnings. If you believe this outcome is incorrect, please contact our support team.`
+      ? `<strong>What this means for you:</strong> the order has been refunded to the buyer and, under the Marketplace Terms of Use, you are responsible for the full amount refunded. The <strong>${usd(withheld)}</strong> in earnings that were on hold for this order will not be released, and <strong>${usd(fees)}</strong> in platform fees returned to the buyer has been deducted from your publisher balance (<strong>${usd(withheld + fees)}</strong> in total). If your balance is negative, contact <strong>support@linkwatcher.io</strong> and ask for an invoice to settle it: you can pay it by PayPal, Stripe (card) or crypto. If you believe this outcome is incorrect, please contact our support team.`
       : `<strong>What this means for you:</strong> the order amount has been refunded to the buyer and the earnings that were on hold for this order will not be released.${waivedNote} If you believe this outcome is incorrect, please contact our support team.`;
   const intro = completed
     ? `The dispute on your ${orderLabel} has been resolved and the order is now marked as <strong>completed</strong>.`

@@ -217,7 +217,8 @@ function StatusDropdown({
   onChange,
 }: {
   value: string;
-  options: { value: string; label: string }[];
+  // An option with `disabled` cannot be chosen; `hint` says why, under its pill.
+  options: { value: string; label: string; disabled?: boolean; hint?: string }[];
   onChange: (value: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -262,6 +263,22 @@ function StatusDropdown({
         <div className="absolute z-30 mt-1.5 w-full bg-white border border-gray-100 rounded-xl shadow-xl p-1.5 max-h-72 overflow-y-auto">
           {options.map((option) => {
             const isSelected = option.value === value;
+            if (option.disabled) {
+              return (
+                <div
+                  key={option.value}
+                  role="option"
+                  aria-disabled="true"
+                  aria-selected="false"
+                  className="w-full px-2.5 py-2 rounded-lg text-left cursor-not-allowed"
+                >
+                  <span className={`inline-flex px-2.5 py-1 text-xs font-semibold rounded-full opacity-50 ${statusBadgeClass(option.value)}`}>
+                    {option.label}
+                  </span>
+                  {option.hint && <span className="block mt-1 text-[11px] leading-snug text-gray-500">{option.hint}</span>}
+                </div>
+              );
+            }
             return (
               <button
                 key={option.value}
@@ -525,7 +542,8 @@ export default function OrdersPage() {
     if (!impact.ruleStart) return null;
 
     const typedRefund = parseFloat(refundAmount);
-    const fee = platformFeeInRefund(order, typedRefund > 0 ? typedRefund : order.refundedAmount);
+    // Left empty, the order total is refunded: an amount stored earlier is not used.
+    const fee = platformFeeInRefund(order, typedRefund > 0 ? typedRefund : null);
     const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString() : '');
     const acceptedBeforeRule = `The publisher accepted this order on ${day(impact.tookOnAt)}, before the platform fee rule started (${day(impact.ruleStart)}), so a refund charges them nothing.`;
     // Cancel & Refund is the refund that never charges the publisher. It is
@@ -536,9 +554,6 @@ export default function OrdersPage() {
       : 'set the status back to Accepted, save, and then use Cancel & Refund, which never charges the publisher.';
 
     if (newStatus === 'refunded') {
-      if (order.status === 'cancelled') {
-        return 'A refund of a cancelled order never charges the publisher.';
-      }
       if (impact.feeCharged > 0) {
         return `The platform fee of $${impact.feeCharged.toFixed(2)} was already charged to the publisher for this order. It is not charged a second time.`;
       }
@@ -559,7 +574,8 @@ export default function OrdersPage() {
 
   // Cancel & Refund is only offered while the order is still in flight.
   // Terminal states and states with their own money path (rejected -> buyer
-  // claims refund, disputed -> ruling, refund_requested -> refunded) are
+  // claims refund, disputed -> ruling, refund_requested -> Disputed, then the
+  // ruling) are
   // excluded, as are featured placements and orders already cancelled+refunded.
   const canCancelRefund = (order: Order | null) => {
     if (!order) return false;
@@ -778,7 +794,7 @@ export default function OrdersPage() {
         let message = 'Failed to update order';
         try {
           const data = await response.json();
-          if (data?.code === 'fee_decision_required' && data.error) message = data.error;
+          if (['fee_decision_required', 'refund_needs_dispute', 'refund_amount_invalid', 'order_not_read', 'order_changed'].includes(data?.code) && data.error) message = data.error;
         } catch {
           // Keep the general message.
         }
@@ -939,6 +955,34 @@ export default function OrdersPage() {
     { value: 'refunded', label: 'Refunded' },
     { value: 'disputed', label: 'Disputed' },
   ];
+
+  // Refunded is the outcome of a dispute: only then is the buyer's wallet
+  // credited and are both sides emailed. Saved from any other status it only
+  // changed the status, so it is not offered there (the save route refuses it
+  // too). An order that is already refunded keeps the option, so its other
+  // fields can still be edited.
+  // Why Refunded cannot be chosen for this order, and what to use instead.
+  const refundedHint = (order: Order) => {
+    if (canCancelRefund(order)) {
+      return 'Only when a dispute is settled. For a duplicate or mistaken order use Cancel & Refund; when the publisher is at fault set Disputed first.';
+    }
+    if (order.status === 'rejected') {
+      return 'Only when a dispute is settled. The buyer can claim the refund of a rejected order on their order page; to refund it for them, set Disputed first, then Refunded.';
+    }
+    if (order.status === 'cancelled') {
+      return 'Only when a dispute is settled. A cancelled order was refunded by Cancel & Refund when it was cancelled.';
+    }
+    return 'Only when a dispute is settled: set Disputed first, then Refunded to rule for the buyer.';
+  };
+
+  const statusOptionsFor = (order: Order | null) => {
+    if (!order || order.status === 'disputed' || order.status === 'refunded') return statusOptions;
+    return statusOptions.map((option) =>
+      option.value === 'refunded'
+        ? { ...option, disabled: true, hint: refundedHint(order) }
+        : option
+    );
+  };
 
   return (
     <div>
@@ -2034,7 +2078,7 @@ export default function OrdersPage() {
                   </label>
                   <StatusDropdown
                     value={newStatus}
-                    options={statusOptions}
+                    options={statusOptionsFor(editingOrder)}
                     onChange={setNewStatus}
                   />
                   {(() => {
@@ -2125,6 +2169,15 @@ export default function OrdersPage() {
                       readOnly={!isEditMode}
                       className={`w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 ${!isEditMode ? 'bg-gray-50 cursor-not-allowed' : ''}`}
                     />
+                    {newStatus === 'refunded' && editingOrder.status === 'disputed' && (
+                      <p className="mt-1.5 text-xs leading-relaxed text-gray-500">
+                        The buyer&apos;s wallet is credited with this amount, at most the order total (${Number(editingOrder.totalPrice || 0).toFixed(2)}). Left empty, the order total is refunded.
+                        {Number(editingOrder.refundedAmount) > 0 && !refundAmount && (
+                          <> An amount of ${Number(editingOrder.refundedAmount).toFixed(2)} was saved with an earlier refund request. It is not used unless you type it here.</>
+                        )}
+                        {' '}Rule here first, before any refund at the payment provider. A PayPal refund made afterwards is taken out of the buyer&apos;s wallet automatically: within a few minutes their wallet history shows &quot;Balance deducted for PayPal refund&quot;, so do not take it out by hand as well. If that line does not appear, look for the team email about this refund first (the credit may already be spent or held), then check the PayPal webhook. After a Stripe refund or crypto sent back, take the same amount out of their wallet: Balance page, Refund Balance. Never refund in Stripe while the order is still Disputed: the buyer would get the money twice.
+                      </p>
+                    )}
                   </div>
                 )}
 

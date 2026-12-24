@@ -21,6 +21,8 @@ import {
 //   Recover earnings  take back the earnings of a delivered order whose link or
 //                     post no longer stands. Never more than they hold from it.
 //   Reverse           undo one repayment or recovery entered by mistake.
+//   Give back         return a platform fee that was charged for a refunded
+//                     order (the same action as Reverse, on a fee row).
 // Reads and writes /api/balance/publisher-ledger (super admins only).
 
 type Entry = {
@@ -42,6 +44,8 @@ type Entry = {
   reversedBy: string | null;
   reversalReason: string | null;
   reversible: boolean;
+  // A platform fee charged for a refunded order (it can be given back).
+  feeCharge?: boolean;
 };
 
 type LedgerUser = {
@@ -700,7 +704,11 @@ function ReverseForm({
   const [error, setError] = useState('');
   const [result, setResult] = useState<string[] | null>(null);
   const after = Math.round((summary.balance - entry.amount) * 100) / 100;
-  const what = entry.type === 'recovery' ? 'recovery' : 'repayment';
+  // A fee row is given back, a repayment or a recovery is reversed: the same
+  // database action, worded for what the admin is looking at.
+  const isFee = !!entry.feeCharge;
+  const what = isFee ? 'platform fee' : entry.type === 'recovery' ? 'recovery' : 'repayment';
+  const actionLabel = isFee ? 'Give back platform fee' : `Reverse ${what}`;
 
   const submit = async () => {
     if (busy || !reason.trim()) return;
@@ -710,9 +718,13 @@ function ReverseForm({
       const data = await postLedger({ action: 'reverse', userId: user._id, requestId, entryId: entry.id, reason });
       const r = data.result || {};
       setResult([
-        r.alreadyApplied ? 'Already reversed' : `The ${what} was reversed`,
+        r.alreadyApplied
+          ? (isFee ? 'Already given back' : 'Already reversed')
+          : (isFee ? 'The platform fee was returned to the publisher' : `The ${what} was reversed`),
         `Balance ${usd(Number(r.balanceBefore))} → ${usd(Number(r.balanceAfter))}. A correction line was added to the statement.`,
-        'Suspensions are not changed here: lift or set one on the user page if needed.',
+        isFee
+          ? 'The publisher sees the correction with your reason under Account activity and gets a notification in the app.'
+          : 'Suspensions are not changed here: lift or set one on the user page if needed.',
       ]);
       onSaved();
     } catch (e) {
@@ -723,7 +735,14 @@ function ReverseForm({
   };
 
   return (
-    <FormShell title={`Reverse ${what}`} subtitle="Undo an entry that was recorded by mistake. This adds a correction line; nothing is deleted." onClose={onClose} busy={busy}>
+    <FormShell
+      title={actionLabel}
+      subtitle={isFee
+        ? 'Return a platform fee that was charged for a refunded order by mistake. This adds a correction line; nothing is deleted.'
+        : 'Undo an entry that was recorded by mistake. This adds a correction line; nothing is deleted.'}
+      onClose={onClose}
+      busy={busy}
+    >
       {result ? (
         <ResultPanel lines={result} onDone={onClose} />
       ) : (
@@ -743,7 +762,9 @@ function ReverseForm({
                 onChange={(e) => setReason(e.target.value)}
                 rows={2}
                 maxLength={500}
-                placeholder={entry.type === 'recovery' ? 'e.g. The link was restored and checked on 18 Dec.' : 'e.g. Recorded on the wrong account.'}
+                placeholder={isFee
+                  ? 'e.g. The refund was our decision, the publisher was not at fault.'
+                  : entry.type === 'recovery' ? 'e.g. The link was restored and checked on 18 Dec.' : 'e.g. Recorded on the wrong account.'}
                 className={`${inputClass} resize-none`}
               />
             </div>
@@ -759,7 +780,7 @@ function ReverseForm({
               className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
             >
               {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Undo2 className="w-4 h-4" />}
-              {busy ? 'Saving...' : `Reverse ${what}`}
+              {busy ? 'Saving...' : actionLabel}
             </button>
           </div>
         </>
@@ -946,7 +967,7 @@ export default function PublisherLedgerDrawer({
                                   {e.typeLabel}
                                 </span>
                                 {e.reversedAt && (
-                                  <span className="inline-flex px-2 py-0.5 text-[11px] font-semibold rounded-full bg-gray-200 text-gray-700">Reversed</span>
+                                  <span className="inline-flex px-2 py-0.5 text-[11px] font-semibold rounded-full bg-gray-200 text-gray-700">{e.feeCharge ? 'Returned' : 'Reversed'}</span>
                                 )}
                                 {e.orderNumber && <span className="text-xs font-medium text-gray-700">{e.orderNumber}</span>}
                               </div>
@@ -956,7 +977,7 @@ export default function PublisherLedgerDrawer({
                               {e.recordedBy && <p className="text-[11px] text-gray-400 mt-1">Recorded by {e.recordedBy}</p>}
                               {e.reversedAt && (
                                 <p className="text-[11px] text-gray-500 mt-1">
-                                  Reversed {fmtDate(e.reversedAt)}{e.reversedBy ? ` by ${e.reversedBy}` : ''}{e.reversalReason ? `: ${e.reversalReason}` : ''}
+                                  {e.feeCharge ? 'Returned' : 'Reversed'} {fmtDate(e.reversedAt)}{e.reversedBy ? ` by ${e.reversedBy}` : ''}{e.reversalReason ? `: ${e.reversalReason}` : ''}
                                 </p>
                               )}
                             </td>
@@ -970,10 +991,10 @@ export default function PublisherLedgerDrawer({
                               {e.reversible && (
                                 <button
                                   onClick={() => setReverseTarget(e)}
-                                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-gray-600 border border-gray-300 rounded-md hover:bg-gray-100"
-                                  title="Undo this entry (adds a correction line)"
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-gray-600 border border-gray-300 rounded-md hover:bg-gray-100 whitespace-nowrap"
+                                  title={e.feeCharge ? 'Return this fee to the publisher (adds a correction line)' : 'Undo this entry (adds a correction line)'}
                                 >
-                                  <Undo2 className="w-3.5 h-3.5" /> Reverse
+                                  <Undo2 className="w-3.5 h-3.5" /> {e.feeCharge ? 'Give back' : 'Reverse'}
                                 </button>
                               )}
                             </td>

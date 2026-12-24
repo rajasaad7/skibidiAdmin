@@ -15,6 +15,10 @@ import {
 //   GET  ?q=<...>&order=MP-...          an order of that publisher and what can still be recovered
 //   POST { action: 'repayment' | 'recovery' | 'reverse', userId, requestId, ... }
 //
+// 'reverse' undoes one repayment or recovery entered by mistake, and gives back
+// a platform fee that was charged for a refunded order (App-Linkwatcher
+// migrations/publisher_ledger_fee_give_back.sql).
+//
 // Every change goes through one database function that locks the publisher's
 // balance and is idempotent on requestId, so a double click never moves money
 // twice. Super admins only: this moves money.
@@ -74,7 +78,8 @@ function ledgerError(error: { message?: string; details?: string | null }) {
     exceeds_recoverable: [409, `That is more than they still hold from this order (${amount}).`],
     entry_required: [400, 'Choose the entry to reverse.'],
     entry_not_found: [404, 'That entry was not found for this publisher.'],
-    entry_not_reversible: [409, 'Only repayments and recoveries can be reversed here.'],
+    entry_not_reversible: [409, 'Only repayments, recoveries and platform fees charged for a refunded order can be reversed here.'],
+    fee_already_returned: [409, 'This platform fee was already returned to the publisher: the order was completed afterwards, or the fee was given back before. Nothing was changed.'],
     entry_already_reversed: [409, 'This entry was already reversed.'],
     reason_required: [400, 'Write why you are reversing it (the publisher sees it).'],
     entry_dispute_open: [409, 'This recovery was taken from a dispute hold and the order is still disputed. Settle the dispute first, then reverse it.'],
@@ -147,17 +152,44 @@ async function buildAdminStatement(userId: string) {
   const orderNumbers = await orderNumbersFor(missingOrderIds);
   const timeOf = (r: any) => new Date(toIsoUtc(r.createdAt) || 0).getTime();
   const sorted = [...ledger].sort((a, b) => timeOf(a) - timeOf(b) || (TYPE_ORDER[a.type] ?? 9) - (TYPE_ORDER[b.type] ?? 9));
+  // Platform fees charged for a refunded order, per order: what is still
+  // charged (charges and returns added up) and when the database last returned
+  // a fee by itself (the order was completed after all). A charge can be given
+  // back only while its fee is still charged; the database function applies the
+  // same two rules and has the last word.
+  const feeOpenByOrder = new Map<string, number>();
+  const feeReturnedAtByOrder = new Map<string, number>();
+  for (const r of ledger) {
+    const meta = r.metadata || {};
+    if (!r.relatedOrderId || meta.disputeFeeRecovery !== true) continue;
+    const amount = round2(r.amount);
+    feeOpenByOrder.set(r.relatedOrderId, round2((feeOpenByOrder.get(r.relatedOrderId) || 0) - amount));
+    if (amount > 0 && !meta.reversesEntryId) {
+      feeReturnedAtByOrder.set(r.relatedOrderId, Math.max(feeReturnedAtByOrder.get(r.relatedOrderId) || 0, timeOf(r)));
+    }
+  }
   let running = 0;
   const entries = sorted.map((r) => {
     const amount = round2(r.amount);
     running = round2(running + amount);
     const meta = r.metadata || {};
-    const reversible = (r.type === 'repayment' || r.type === 'recovery') && !meta.reversedAt;
+    // A platform fee charged because an order was refunded after the publisher
+    // took it on (or after a dispute). It can be charged without an admin
+    // choosing it (the buyer claims the refund of a rejected order, a refund is
+    // made at the payment provider), so a wrong one can be given back here.
+    const feeCharge = r.type === 'chargeback' && meta.disputeFeeRecovery === true && amount < 0;
+    const feeStillCharged =
+      feeCharge &&
+      !!r.relatedOrderId &&
+      (feeOpenByOrder.get(r.relatedOrderId) || 0) >= round2(-amount) &&
+      !((feeReturnedAtByOrder.get(r.relatedOrderId) || 0) >= timeOf(r));
+    const reversible = (r.type === 'repayment' || r.type === 'recovery' || feeStillCharged) && !meta.reversedAt;
     return {
       id: r._id as string,
       date: toIsoUtc(r.createdAt),
       type: r.type as string,
-      typeLabel: TYPE_LABELS[r.type] || r.type,
+      typeLabel: feeCharge ? 'Platform fee' : TYPE_LABELS[r.type] || r.type,
+      feeCharge,
       description: r.description || '',
       amount,
       balanceAfter: running,
@@ -520,7 +552,9 @@ export async function POST(request: NextRequest) {
           userId: user._id,
           type: 'balance_corrected',
           title: 'Balance corrected',
-          message: result.reversedType === 'recovery'
+          message: result.reversedType === 'platform_fee'
+            ? `The platform fee of ${usd(amount)} charged${result.orderNumber ? ` for order #${result.orderNumber}` : ' for a refunded order'} was returned to your balance. Your publisher balance is now ${usd(balanceAfter)}.`
+            : result.reversedType === 'recovery'
             ? `A recovery of ${usd(amount)} was reversed and added back to your balance. Your publisher balance is now ${usd(balanceAfter)}.`
             : `A repayment of ${usd(-amount)} recorded on your account was corrected. Your publisher balance is now ${usd(balanceAfter)}.`,
           data: { role: 'publisher', actionUrl: '/marketplace/publisher/earnings?activity=1', amount },
