@@ -3,6 +3,8 @@
   publish = ".next"
 
 [build.environment]
+  # Next.js 16 needs Node 20.9 or newer. Pinned like the Home app and Labs.
+  NODE_VERSION = "22"
   # The admin app has many routes; the default Node heap (~2 GB) OOMs during
   # Next.js type-checking on Netlify. Raise it for the build.
   NODE_OPTIONS = "--max-old-space-size=4096"
