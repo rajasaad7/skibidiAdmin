@@ -14,6 +14,8 @@ const PUBLIC_API_PATHS = new Set<string>([
   '/api/webhooks/paypal-payouts',
 ]);
 
+const SUPPORT_API_PREFIX = '/api/support/';
+
 // API paths the limited "colleague" role may call. They mirror the pages that
 // role can open (/domains, /activity, /contacts) plus what the shared sidebar
 // and domain editor need. Everything else is super admin only.
@@ -43,6 +45,9 @@ export async function middleware(request: NextRequest) {
   // ── API routes ──
   if (path.startsWith('/api/')) {
     if (PUBLIC_API_PATHS.has(path)) return NextResponse.next();
+    // Read-only support agent API: authenticated by an API key in each route
+    // (lib/supportAgentAuth.ts), not by an admin session.
+    if (path.startsWith(SUPPORT_API_PREFIX)) return NextResponse.next();
     if (!isAuthenticated) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
